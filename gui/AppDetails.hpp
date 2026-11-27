@@ -4,6 +4,7 @@
 #include "AppDetailsContent.hpp"
 #include "AppCard.hpp"
 #include "DimOverlay.hpp"
+#include "RangeProbe.hpp"
 
 class AppList;
 
@@ -13,7 +14,9 @@ public:
 	AppDetails(Package& package, AppList* appList, AppCard* appCard = NULL);
 	~AppDetails();
 
-	std::string getPackageDetails(Package* package);
+	// updateMode: 0 = normal (tamano de descarga); 1 = actualizacion incremental calculando;
+	// 2 = actualizacion con tamano conocido (updateBytes); 3 = actualizacion, tamano no disponible
+	std::string getPackageDetails(Package* package, int updateMode = 0, uint64_t updateBytes = 0);
 	std::string getAction(Package* package);
 	bool process(InputEvents* event);
 	void render(Element* parent);
@@ -82,6 +85,7 @@ private:
 	TextElement details;
 	TextElement sdFree;    // titulo: espacio libre en la SD (siempre blanco)
 	TextElement sdFreeVal; // cantidad (verde / rojo)
+	TextElement sdMode;    // tipo de instalacion: "Descarga + Instalacion" / "Descarga directa" / "Instalacion Directa"
 	TextElement sdNeed;    // titulo: espacio recomendado (siempre blanco)
 	TextElement sdNeedVal; // cantidad (verde / rojo)
 	AppDetailsContent content;
@@ -96,6 +100,13 @@ private:
 	TextElement hintRight;
 	ImageElement hintIcon;
 	int hintY = 0;
+	// panel de espacio en la SD (se rehace cuando termina la consulta de rangos del servidor)
+	void updateSdPanel();
+	void refreshDetails(); // texto de detalles (tamano / actualizacion) + panel de espacio
+	std::shared_ptr<rangeprobe::Shared> updateShared; // tamano del zip de actualizacion (si aplica)
+	int updateShown = -1;                             // estado con el que se dibujo
+	std::shared_ptr<rangeprobe::Shared> rangeShared; // ¿el servidor admite descarga por rangos?
+	int rangeShown = -1;                             // estado con el que se dibujo el panel
 	void showHintIdle();                       // muestra el aviso normal con el icono de B
 	void showHintText(const std::string& text); // muestra solo un texto (cuenta regresiva)
 

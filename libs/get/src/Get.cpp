@@ -12,6 +12,7 @@
 #include "Get.hpp"
 #include "Cancel.hpp"
 #include "./repos/GetRepo.hpp"
+#include "./repos/AdminRepo.hpp"
 #include "./repos/LocalRepo.hpp"
 #include "Utils.hpp"
 
@@ -78,7 +79,13 @@ int Get::runUpdateZip(Package& package)
 {
 	package.runtime_install_status.clear();
 	int result = Package::UPDATE_FALLBACK;
-	if (package.downloadUpdateZip(mTmp_path))
+
+	// primero el modo directo (el zip de actualizacion se instala mientras se baja, sin
+	// guardarlo en la SD); si no se puede, el camino de siempre
+	const int direct = package.installUpdateDirect(mPkg_path);
+	if (direct != Package::UPDATE_NOT_DIRECT)
+		result = direct;
+	else if (package.downloadUpdateZip(mTmp_path))
 		result = package.installUpdate(mPkg_path, mTmp_path);
 	else if (!libget_cancelled())
 	{
@@ -99,6 +106,7 @@ int Get::install(Package& package, bool resume)
 	NoSleepGuard noSleepGuard;
 
 	package.runtime_used_delta = false;
+	package.runtime_used_direct = false;
 
 	// si el usuario cancela (B 5 s): se borran los zips temporales, se limpian los
 	// callbacks y se sale sin tocar nada mas (la UI deshace lo ya creado)
@@ -139,27 +147,54 @@ int Get::install(Package& package, bool resume)
 	// calcular cuantos zips existen en total para este paquete (1 a Package::MAX_ZIPS)
 	const int zipTotal = 1 + package.countExtraZips();
 
-	// found package in a remote server, fetch it
-	bool located = package.downloadZip(mTmp_path, nullptr, resume, 1, zipTotal);
+	// instalacion directa: si el servidor admite descarga por rangos, el zip se instala MIENTRAS
+	// se baja (sin guardarlo en la SD). Si no se puede, se sigue con el camino de siempre.
+	// Con una descarga parcial para reanudar tampoco se usa (la reanudacion es del camino normal).
+	const bool tryDirect = !(resume && package.hasPartialDownload(mTmp_path) > 0);
+	auto directStop = [&]() {
+		networking_callback = nullptr;
+		networking_callback_data = nullptr;
+		return false;
+	};
+
+	int direct1 = tryDirect ? package.installDirect(mPkg_path, 1, zipTotal) : (int)Package::DIRECT_CLASSIC;
 	if (wasCancelled())
 		return false;
+	if (direct1 == Package::DIRECT_STOP)
+		return directStop();
 
-	if (!located)
+	if (direct1 != Package::DIRECT_DONE)
 	{
-		// according to the repo list, the package zip file should've been here
-		// but we got a 404 and couldn't find it
-		printf("--> Error retrieving remote file for [%s] (check network or 404 error?)\n", package.getPackageName().c_str());
-		return false;
-	}
+		// found package in a remote server, fetch it
+		bool located = package.downloadZip(mTmp_path, nullptr, resume, 1, zipTotal);
+		if (wasCancelled())
+			return false;
 
-	// install the package, (extracts manifest, etc)
-	package.install(mPkg_path, mTmp_path, 1, zipTotal);
-	if (wasCancelled())
-		return false;
+		if (!located)
+		{
+			// according to the repo list, the package zip file should've been here
+			// but we got a 404 and couldn't find it
+			printf("--> Error retrieving remote file for [%s] (check network or 404 error?)\n", package.getPackageName().c_str());
+			return false;
+		}
+
+		// install the package, (extracts manifest, etc)
+		package.install(mPkg_path, mTmp_path, 1, zipTotal);
+		if (wasCancelled())
+			return false;
+	}
 
 	// zips adicionales (2..zipTotal): se descargan e instalan en orden
 	for (int n = 2; n <= zipTotal; n++)
 	{
+		const int directN = tryDirect ? package.installDirect(mPkg_path, n, zipTotal) : (int)Package::DIRECT_CLASSIC;
+		if (wasCancelled())
+			return false;
+		if (directN == Package::DIRECT_STOP)
+			return directStop();
+		if (directN == Package::DIRECT_DONE)
+			continue;
+
 		bool locatedN = package.downloadExtraZip(mTmp_path, nullptr, resume, n, zipTotal);
 		if (wasCancelled())
 			return false;
@@ -309,6 +344,13 @@ void Get::loadRepos()
 
 	repos.push_back(std::move(defaultRepo));
 	printf("--> Loaded default repo from binary (no repos.json)\n");
+
+#if defined(SWITCH) && !defined(NETWORK_MOCK)
+	// modo administrador: admin.json (si existe) suma una lista extra de componentes.
+	// Va DESPUES del repo normal para que, si un nombre se repite, gane el de admin.json.
+	// Sin el archivo, este repo no aporta nada.
+	repos.push_back(std::make_shared<AdminRepo>(this->mDefaultRepo));
+#endif
 }
 
 void Get::update()

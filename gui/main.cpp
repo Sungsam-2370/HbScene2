@@ -37,6 +37,9 @@
 #include "ThemeManager.hpp"
 #include "../gui/MainDisplay.hpp"
 #include "SupporterBenefit.hpp"
+#if defined(SWITCH)
+#include "ClockSync.hpp"
+#endif
 
 #include "../console/Menu.hpp"
 
@@ -369,6 +372,17 @@ static const char* defaultBlockMessage(const std::string& lang)
 	return "The program was closed due to an error";
 }
 
+// Mensaje cuando no se pudo verificar (sin conexion a internet).
+static const char* offlineBlockMessage(const std::string& lang)
+{
+	if (lang == "es") return "Se necesita conexi\xC3\xB3n a internet y la fecha y hora correctas para iniciar el programa. Revisa tu conexi\xC3\xB3n e int\xC3\xA9" "ntalo de nuevo";
+	if (lang == "fr") return "Une connexion Internet et la date et l\x27heure correctes sont requises pour lancer le programme. V\xC3\xA9rifiez-les et r\xC3\xA9" "essayez";
+	if (lang == "de") return "Zum Starten des Programms sind eine Internetverbindung sowie das richtige Datum und die richtige Uhrzeit erforderlich. Bitte pr\xC3\xBC" "fen und erneut versuchen";
+	if (lang == "it") return "Per avviare il programma servono una connessione a Internet e data e ora corrette. Controllale e riprova";
+	if (lang == "pt") return "\xC3\x89 necess\xC3\xA1rio ter conex\xC3\xA3o \xC3\xA0 internet e data e hora corretas para iniciar o programa. Verifique e tente novamente";
+	return "An internet connection and the correct date and time are required to start the program. Check them and try again";
+}
+
 // Orden de prioridad:
 //   1. "mensajes"[idioma del sistema]   2. "mensajes"["default"]
 //   3. "mensaje" (texto unico, formato anterior)   4. texto interno por idioma
@@ -391,16 +405,25 @@ static std::string pickBlockMessage(const rapidjson::Document& doc)
 }
 
 // Devuelve true si el usuario esta bloqueado; en 'userMsg' deja el mensaje.
-static bool checkBlocklist(std::string& userMsg)
+enum BlockResult { Block_Clear, Block_Blocked, Block_Unknown };
+
+// Si la lista no se pudo obtener (sin red, dominio bloqueado, JSON invalido)
+// el resultado es Block_Unknown. Con BLOCKLIST_FAIL_CLOSED=1 la app NO abre
+// en ese caso: si abriera, bastaria con arrancarla sin internet.
+#ifndef BLOCKLIST_FAIL_CLOSED
+#define BLOCKLIST_FAIL_CLOSED 1
+#endif
+
+static BlockResult checkBlocklist(std::string& userMsg)
 {
 	std::string json;
 	if (!loadBlocklistJson(json))
-		return false;
+		return Block_Unknown;
 
 	rapidjson::Document doc;
 	doc.Parse(json.c_str());
 	if (doc.HasParseError() || !doc.IsObject() || !doc.HasMember("entries") || !doc["entries"].IsArray())
-		return false;
+		return Block_Unknown;
 
 	userMsg = pickBlockMessage(doc);
 
@@ -424,17 +447,17 @@ static bool checkBlocklist(std::string& userMsg)
 		if (h.IsString())
 		{
 			if (strlen(h.GetString()) == 64 && strcasecmp(hash.c_str(), h.GetString()) == 0)
-				return true;
+				return Block_Blocked;
 		}
 		else
 		{
 			for (rapidjson::SizeType k = 0; k < h.Size(); k++)
 				if (h[k].IsString() && strlen(h[k].GetString()) == 64
 				    && strcasecmp(hash.c_str(), h[k].GetString()) == 0)
-					return true;
+					return Block_Blocked;
 		}
 	}
-	return false;
+	return Block_Clear;
 }
 
 // Muestra el applet de error del sistema (Switch). Despues la app termina.
@@ -516,13 +539,27 @@ int main(int argc, char* argv[])
 	// Lista de bloqueo: si algun archivo de la SD coincide por hash con una
 	// entrada de bloqueo.json, se muestra el error del sistema y se cierra.
 	{
+		// ANTES de consultar la lista: con la fecha/hora mal el HTTPS falla
+		// (certificado) y un usuario legitimo quedaria bloqueado. El ajuste usa
+		// NTP por UDP, asi que no depende de HTTPS.
+		ClockSync::syncSystemClock();
+
 		std::string blockMsg;
-		if (checkBlocklist(blockMsg))
+		const BlockResult br = checkBlocklist(blockMsg);
+		if (br == Block_Blocked)
 		{
 			showBlockedError(blockMsg);
 			deinit_networking();
 			return 0;
 		}
+#if BLOCKLIST_FAIL_CLOSED
+		if (br == Block_Unknown)
+		{
+			showBlockedError(offlineBlockMessage(systemLangCode()));
+			deinit_networking();
+			return 0;
+		}
+#endif
 	}
 #endif
 

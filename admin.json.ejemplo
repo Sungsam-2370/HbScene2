@@ -1,0 +1,21 @@
+Este archivo va en el SERVIDOR, junto a repo.json (se llama admin.json).
+Mismo formato que repo.json. La "url" de arriba es opcional.
+
+{
+  "url": "https://TU-SERVIDOR/prueba",
+  "packages": [
+    {
+      "name": "mi_componente",
+      "title": "Mi componente (PRUEBA)",
+      "author": "Admin",
+      "description": "Version de prueba antes de pasarla a repo.json",
+      "version": "1.0.1",
+      "category": "juegos",
+      "updated": "27/11/2026",
+      "zip_url": "https://TU-SERVIDOR/prueba/zips/mi_componente.zip"
+    }
+  ]
+}
+
+Para que un usuario lo vea: debe tener un archivo llamado "admin" (vacio sirve)
+en sdmc:/switch/scene_eshop/

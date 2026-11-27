@@ -37,11 +37,15 @@ std::atomic<uint64_t> gWriteBytes{ 0 };
 //   hilo=1          (1 = hilo de escritura en archivos grandes, 0 = escribir en el mismo hilo)
 //   bloque_kb=2048  (tamaño de bloque al descomprimir/escribir archivos grandes, 128..16384)
 //   lectura_kb=2048 (tamaño de las lecturas del zip, 64..16384)
+//   directo=1       (1 = instalar sin guardar el zip si el servidor lo permite, 0 = siempre el camino normal)
+//   directo_conexiones=4 (conexiones de la instalacion directa, 1..8; 0 = automatico)
 struct ExtractCfg
 {
 	bool async = true;
 	uint32_t blockKb = 2048;
 	uint32_t readKb = 2048;
+	bool direct = true;      // instalacion directa (sin guardar el zip) cuando el servidor la permite
+	int directConns = 0;     // conexiones para la instalacion directa (0 = automatico)
 	bool loaded = false;
 };
 ExtractCfg gCfg;
@@ -69,6 +73,10 @@ void loadExtractCfg()
 			gCfg.blockKb = (uint32_t)v;
 		else if (k == "lectura_kb" && v >= 64 && v <= 16384)
 			gCfg.readKb = (uint32_t)v;
+		else if (k == "directo")
+			gCfg.direct = (v != 0);
+		else if (k == "directo_conexiones" && v >= 0 && v <= 8)
+			gCfg.directConns = (int)v;
 	}
 	fclose(f);
 }
@@ -646,7 +654,7 @@ constexpr uint32_t kAsyncMinSize = 1536 * 1024; // a partir de aqui vale la pena
 // de archivos por cada uno, miles en un zip grande) se usa O_EXCL: si el open() crea el
 // archivo, es nuevo. Como no todos los sistemas de archivos respetan O_EXCL, la primera vez
 // se prueba con un archivo temporal; si no funciona, se usa el stat() de siempre.
-int UnZip::openForWrite(const std::string& path)
+int libgetOpenForWrite(const std::string& path)
 {
 	if (gExclMode == 0)
 	{
@@ -676,6 +684,23 @@ int UnZip::openForWrite(const std::string& path)
 
 	g_libget_created.before(path); // anota solo si no existia
 	return open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0777);
+}
+
+int UnZip::openForWrite(const std::string& path)
+{
+	return libgetOpenForWrite(path);
+}
+
+bool libgetDirectInstallEnabled()
+{
+	loadExtractCfg();
+	return gCfg.direct;
+}
+
+int libgetDirectConnections()
+{
+	loadExtractCfg();
+	return gCfg.directConns;
 }
 
 int UnZip::ExtractImpl(const std::string& path, const unz_file_info_s& fileInfo)

@@ -18,5 +18,11 @@ public:
 	[[nodiscard]] std::string getIconUrl(const Package& package) const override;
 
 	[[maybe_unused]] std::vector<std::unique_ptr<Package>> loadPackages() override;
+
+protected:
+	// obtiene el texto del repo.json (por defecto, descargandolo); lo reemplaza AdminRepo
+	virtual bool fetchRepoJson(std::string* response);
+	// nombre del json en el servidor ("repo.json"; AdminRepo usa "admin.json")
+	virtual const char* jsonFileName() const { return "repo590.json"; }
 };
 #endif

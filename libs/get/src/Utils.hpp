@@ -33,6 +33,7 @@ typedef struct
 #define STATUS_RELOADING 3
 #define STATUS_UPDATING_STATUS 4
 #define STATUS_ANALYZING 5
+#define STATUS_DIRECT 6 // instalacion directa: se instala mientras se descarga (sin guardar el zip)
 
 // folder stuff
 bool mkpath(const std::string& path);

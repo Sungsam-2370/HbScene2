@@ -60,6 +60,14 @@ public:
 	bool install(const std::string& pkg_path, const std::string& tmp_path, int zipIndex = 1, int zipTotal = 1);
 	bool installExtraZip(const std::string& pkg_path, const std::string& tmp_path, int zipIndex = 2, int zipTotal = 2);
 
+	// Instalacion directa (solo Switch): instala el zip numero zipIndex MIENTRAS se baja, por
+	// rangos HTTP, sin guardarlo en la SD. Ver ZipDirecto.hpp.
+	//   DIRECT_DONE    = quedo instalado (no hay que bajar ni extraer nada mas de ese zip)
+	//   DIRECT_CLASSIC = no se uso o no se pudo (servidor sin rangos, zip raro...): hacer lo de siempre
+	//   DIRECT_STOP    = error que no tiene sentido reintentar (cancelado, SD llena o sin escritura)
+	enum { DIRECT_DONE = 0, DIRECT_CLASSIC = 1, DIRECT_STOP = 2 };
+	int installDirect(const std::string& pkg_path, int zipIndex, int zipTotal);
+
 	// limite de zips por componente (zip_url, zip_url_2 ... zip_url_10)
 	static constexpr int MAX_ZIPS = 10;
 	// URL del zip numero n (1..MAX_ZIPS); vacio si no existe
@@ -86,6 +94,8 @@ public:
 	static constexpr int UPDATE_FALLBACK = 1; // el zip incremental no sirve: usar la descarga completa
 	static constexpr int UPDATE_FAILED = 2;   // error real (disco, escritura...)
 	static constexpr int UPDATE_CANCELLED = 3; // el usuario cancelo (B 5 s)
+	static constexpr int UPDATE_NOT_DIRECT = 4; // (solo installUpdateDirect) no se pudo en modo directo: usar downloadUpdateZip + installUpdate
+	int installUpdateDirect(const std::string& pkg_path);
 	bool downloadUpdateZip(std::string_view tmp_path) const;
 	int installUpdate(const std::string& pkg_path, const std::string& tmp_path);
 
@@ -105,6 +115,8 @@ public:
 
 	int isPreviouslyInstalled();
 	[[nodiscard]] std::string getUrlFileExt() const;
+	// direccion del zip principal segun el repo de este componente (vacio si no hay repo)
+	[[nodiscard]] std::string getBaseZipUrl() const;
 
 	Manifest manifest;
 
@@ -196,6 +208,7 @@ public:
 	// no habia orden de instalacion para este paquete. No viene de
 	// repo.json, por eso vive fuera del bloque "private + friend".
 	std::string runtime_install_status;
+	bool runtime_used_direct = false; // algun zip de esta operacion se instalo en modo directo
 
 	// true si la ultima instalacion de este paquete se hizo con el zip de
 	// actualizacion incremental ("actualizacion"). En ese caso el zip solo trae

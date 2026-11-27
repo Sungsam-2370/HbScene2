@@ -2,6 +2,17 @@
 #include "Utils.hpp"
 #include "ZipUtil.hpp"
 #include "Cancel.hpp"
+#include "TransferStats.hpp"
+// Instalacion directa (instalar el zip mientras se baja, sin guardarlo): solo en Switch real.
+// En las demas plataformas (y en el mock de red) no se compila nada de esto.
+#if defined(SWITCH) && !defined(NETWORK_MOCK)
+#define HBS_DIRECT_INSTALL 1
+#include "ZipDirecto.hpp"
+#include "nspinstall/HttpByteSource.hpp"
+#include <sys/statvfs.h>
+#else
+#define HBS_DIRECT_INSTALL 0
+#endif
 #include "./repos/constants.h"
 #include "rapidjson/document.h"
 #include "rapidjson/istreamwrapper.h"
@@ -527,6 +538,332 @@ bool Package::install(const std::string& pkg_path, const std::string& tmp_path, 
 	return true;
 }
 
+#if HBS_DIRECT_INSTALL
+// escribe un archivo pequeno (manifest, info.json) anotandolo para poder deshacer
+static bool directWriteSmall(const std::string& path, const std::string& data)
+{
+	mkpath(dir_name(path));
+	int fd = libgetOpenForWrite(path);
+	if (fd < 0)
+		return false;
+	size_t off = 0;
+	bool ok = true;
+	while (off < data.size())
+	{
+		ssize_t n = ::write(fd, data.data() + off, data.size() - off);
+		if (n <= 0)
+		{
+			ok = false;
+			break;
+		}
+		off += (size_t)n;
+	}
+	if (::close(fd) != 0)
+		ok = false;
+	return ok;
+}
+
+// ninguna ruta de destino puede salirse de la SD
+static bool directBadPath(const std::string& p)
+{
+	if (p.empty())
+		return true;
+	size_t i = 0;
+	while (i <= p.size())
+	{
+		size_t j = p.find('/', i);
+		if (j == std::string::npos)
+			j = p.size();
+		if (j - i == 2 && p.compare(i, 2, "..") == 0)
+			return true;
+		i = j + 1;
+	}
+	return false;
+}
+#endif
+
+std::string Package::getBaseZipUrl() const
+{
+	return this->mRepo ? this->mRepo->getZipUrl(*this) : std::string();
+}
+
+// ---------------------------------------------------------------------------
+// Instalacion directa de un zip (ver ZipDirecto.hpp)
+// ---------------------------------------------------------------------------
+int Package::installDirect(const std::string& pkg_path, int zipIndex, int zipTotal)
+{
+#if !HBS_DIRECT_INSTALL
+	(void)pkg_path;
+	(void)zipIndex;
+	(void)zipTotal;
+	return DIRECT_CLASSIC;
+#else
+	// el camino normal necesita el manifest ANTERIOR (para borrar los archivos que ya no esten):
+	// si se abandona el modo directo despues de leer el nuevo, se devuelve como estaba
+	const Manifest savedManifest = this->manifest;
+
+	// no se pudo / no aplica: se hace lo de siempre (bajar el zip y extraerlo)
+	auto classic = [&](const std::string& why) {
+		this->manifest = savedManifest;
+		printf("--> Instalacion directa no usada (zip %d): %s\n", zipIndex, why.c_str());
+		if (g_xfer.dirNote.empty())
+			g_xfer.dirNote = why;
+		return (int)DIRECT_CLASSIC;
+	};
+	// error que no se arregla reintentando por otro camino
+	auto stop = [&](const std::string& msg) {
+		printf("--> Instalacion directa detenida (zip %d): %s\n", zipIndex, msg.c_str());
+		if (!msg.empty())
+			this->runtime_install_status = msg;
+		return (int)DIRECT_STOP;
+	};
+
+	const bool isBase = (zipIndex == 1);
+
+	if (!libgetDirectInstallEnabled())
+		return classic("desactivada (directo=0 en extraccion.cfg)");
+	if (libget_download_connections <= 1)
+		return classic("esta plataforma no usa conexiones en paralelo");
+	if (libget_cancelled())
+		return DIRECT_STOP;
+
+	const std::string url = isBase ? this->mRepo->getZipUrl(*this) : getExtraZipUrl(zipIndex);
+	if (url.empty())
+		return classic("sin direccion de descarga");
+	if (isBase && getUrlFileExt() != ".zip")
+		return classic("el archivo no es un .zip");
+
+	// mientras se consulta al servidor (1-2 segundos) se muestra "Analizando"
+	if (libget_status_callback != nullptr)
+		libget_status_callback(STATUS_ANALYZING, zipIndex, zipTotal);
+	if (networking_callback != nullptr)
+		networking_callback(nullptr, 1.0);
+
+	int conns = libgetDirectConnections();
+	if (conns <= 0)
+		conns = 4;
+	nspinstall::HttpByteSource src(url, conns);
+	std::string err;
+	// se exige una respuesta 206 real a un pedido por rango (no basta con la cabecera Accept-Ranges)
+	if (!src.OpenByRangeProbe(err))
+		return classic(err);
+
+	zipdirect::Index idx;
+	if (!zipdirect::readIndex(src, src.Size(), idx))
+		return classic("no se pudo leer el indice del zip: " + idx.why);
+	if (libget_cancelled())
+		return DIRECT_STOP;
+
+	auto writeSmall = directWriteSmall;
+	auto badPath = directBadPath;
+
+	zipdirect::Plan plan;
+	std::unordered_set<std::string> existing_package_paths;
+	std::unordered_set<std::string> incoming_package_paths;
+
+	if (isBase)
+	{
+		const std::string ManifestPath = pkg_path + this->pkg_name + "/manifest.install";
+		const std::string jsonPath = pkg_path + this->pkg_name + "/info.json";
+
+		// igual que el camino normal: antes de reemplazar el manifest, se anotan los archivos
+		// del anterior para borrar despues los que ya no esten
+		Manifest existingManifest(ManifestPath, ROOT_PATH);
+		if (existingManifest.isValid() && manifest.isValid())
+		{
+			for (const auto& entry : manifest.getEntries())
+				if (entry.operation == MUPDATE || entry.operation == MEXTRACT)
+					existing_package_paths.insert(entry.path);
+		}
+
+		std::string mBytes, jBytes, why;
+		bool haveManifest = false;
+		long mi = idx.find("manifest.install");
+		if (mi >= 0)
+		{
+			if (!zipdirect::readEntryBytes(src, idx, idx.entries[mi], mBytes, 8u << 20, why))
+				return classic("no se pudo leer manifest.install: " + why);
+			haveManifest = true;
+		}
+		long ji = idx.find("info.json");
+		bool haveJson = false;
+		if (ji >= 0)
+		{
+			if (!zipdirect::readEntryBytes(src, idx, idx.entries[ji], jBytes, 8u << 20, why))
+				return classic("no se pudo leer info.json: " + why);
+			haveJson = true;
+		}
+
+		if (haveManifest && !writeSmall(ManifestPath, mBytes))
+			return stop("No se pudo escribir en la SD (manifest.install).\nRevisa que la SD no este llena ni protegida.");
+		if (haveJson && !writeSmall(jsonPath, jBytes))
+			return stop("No se pudo escribir en la SD (info.json).\nRevisa que la SD no este llena ni protegida.");
+
+		this->manifest = Manifest(ManifestPath, ROOT_PATH);
+		if (!manifest.isValid() && manifest.isFakeManifestPossible())
+		{
+			// sin manifest utilizable: se instalan todos los archivos del zip (como el camino normal)
+			std::vector<std::string> names;
+			for (const auto& e : idx.entries)
+				if (!e.isDir())
+					names.push_back(e.name);
+			this->manifest = Manifest(names, ROOT_PATH);
+
+			std::string pm;
+			for (const auto& entry : manifest.getEntries())
+				pm += entry.raw + "\n";
+			if (!writeSmall(ManifestPath, pm))
+				return stop("No se pudo escribir en la SD (manifest.install).");
+			if (!writeSmall(jsonPath, "{\"version\":\"" + this->version + "\"}\n"))
+				return stop("No se pudo escribir en la SD (info.json).");
+		}
+		if (!manifest.isValid())
+			return classic("manifest invalido");
+
+		for (const auto& entry : manifest.getEntries())
+		{
+			incoming_package_paths.insert(entry.path);
+
+			const long ei = idx.find(entry.zip_path);
+			if (ei < 0)
+			{
+				printf("--> ERROR: Could not find [%s] path in zip file\n", entry.zip_path.c_str());
+				continue;
+			}
+			const zipdirect::Entry& en = idx.entries[(size_t)ei];
+
+			bool want = false;
+			switch (entry.operation)
+			{
+			case MEXTRACT:
+			case MUPDATE:
+				want = true;
+				break;
+			case MGET:
+			{
+				struct stat sb = {};
+				want = (stat(entry.path.c_str(), &sb) != 0); // solo si no existe
+				break;
+			}
+			default:
+				break;
+			}
+			if (!want || en.isDir())
+				continue;
+			if (!en.unsupported.empty())
+				return classic("archivo no compatible en el zip: " + en.unsupported);
+			if (badPath(entry.path))
+				return classic("ruta de destino no valida");
+			plan.add((size_t)ei, entry.path);
+		}
+	}
+	else
+	{
+		// zips adicionales: se extrae todo directo a la SD, sin manifest
+		for (size_t i = 0; i < idx.entries.size(); i++)
+		{
+			const zipdirect::Entry& en = idx.entries[i];
+			if (en.isDir())
+				continue;
+			if (!en.unsupported.empty())
+				return classic("archivo no compatible en el zip: " + en.unsupported);
+			const std::string dest = std::string(ROOT_PATH) + en.name;
+			if (badPath(en.name))
+				return classic("ruta de destino no valida");
+			plan.add(i, dest);
+		}
+	}
+
+	// espacio en la SD: lo que se va a escribir (el zip ya no ocupa lugar)
+	{
+		struct statvfs vfs = {};
+		if (statvfs(ROOT_PATH, &vfs) == 0)
+		{
+			const std::uint64_t avail = (std::uint64_t)vfs.f_bavail * (std::uint64_t)vfs.f_frsize;
+			std::uint64_t need = plan.uncompressedBytes(idx) + (8ull << 20);
+			if (avail < need)
+			{
+				// lo que se va a sobreescribir libera su espacio
+				std::uint64_t reclaim = 0;
+				for (const auto& kv : plan.targets)
+					for (const auto& dst : kv.second)
+					{
+						struct stat sb = {};
+						if (stat(dst.c_str(), &sb) == 0)
+							reclaim += (std::uint64_t)sb.st_size;
+					}
+				need = need > reclaim ? need - reclaim : 0;
+			}
+			if (avail < need)
+				return stop("No hay espacio suficiente en la SD: se necesitan unos " +
+				            getHumanReadableBytes(need) + " y hay " + getHumanReadableBytes(avail) + " libres.");
+		}
+	}
+
+	// A PARTIR DE AQUI se muestra "Instalacion directa" y se baja + extrae + escribe a la vez
+	if (libget_status_callback != nullptr)
+		libget_status_callback(STATUS_DIRECT, zipIndex, zipTotal);
+	if (networking_callback != nullptr)
+		networking_callback(nullptr, 0.0);
+
+	printf("--> Instalacion directa de [%s] zip %d/%d: %zu archivos, %s en la SD, %d conexiones\n", this->pkg_name.c_str(),
+	       zipIndex, zipTotal, plan.targets.size(), getHumanReadableBytes(plan.uncompressedBytes(idx)).c_str(), conns);
+
+	zipdirect::Options opt;
+	opt.progress = [](double p) {
+		if (networking_callback != nullptr)
+			networking_callback(nullptr, p);
+	};
+	opt.openForWrite = [](const std::string& p) { return libgetOpenForWrite(p); };
+	opt.makeDir = [](const std::string& d) {
+		g_libget_created.beforeDir(d);
+		CreateSubfolder(d);
+	};
+
+	zipdirect::Stats st;
+	std::string why;
+	const zipdirect::Result res = zipdirect::run(src, idx, plan, opt, st, why);
+
+	g_xfer.dirNetBytes += st.netBytes;
+	g_xfer.dirFiles += st.files;
+	g_xfer.dirBytes += st.bytes;
+	g_xfer.dirSeconds += st.seconds;
+	g_xfer.dirInflateMs += st.inflateMs;
+	g_xfer.dirOpenMs += st.openMs;
+	g_xfer.dirWriteMs += st.writeMs;
+	g_xfer.dirCloseMs += st.closeMs;
+	g_xfer.dirRetries += st.retries;
+	g_xfer.dirConnSec += st.connSec;
+	g_xfer.dirWorkSec += st.workSec;
+	if (st.maxConns > g_xfer.dirConnsMax)
+		g_xfer.dirConnsMax = st.maxConns;
+
+	switch (res)
+	{
+	case zipdirect::Result::Ok:
+		break;
+	case zipdirect::Result::Cancelled:
+		return DIRECT_STOP;
+	case zipdirect::Result::Disk:
+		return stop("No se pudo escribir en la SD: " + why + "\nRevisa que la SD no este llena, bloqueada ni dañada.");
+	case zipdirect::Result::Network:
+	case zipdirect::Result::Data:
+	default:
+		// a medias: lo ya escrito se sobreescribe al repetir con el camino normal
+		return classic("fallo a mitad de la instalacion (" + why + "), se repite con la descarga normal");
+	}
+
+	// archivos que estaban en el manifest anterior y ya no estan en el nuevo
+	for (const auto& path : existing_package_paths)
+		if (incoming_package_paths.find(path) == incoming_package_paths.end())
+			std::remove(path.c_str());
+
+	this->runtime_used_direct = true;
+	printf("--> Instalacion directa terminada: %llu archivos en %.1f s\n", (unsigned long long)st.files, st.seconds);
+	return DIRECT_DONE;
+#endif
+}
+
 bool Package::installExtraZip(const std::string& pkg_path, const std::string& tmp_path, int zipIndex, int zipTotal)
 {
 	if (getExtraZipUrl(zipIndex).empty())
@@ -821,6 +1158,240 @@ int Package::installUpdate(const std::string& pkg_path, const std::string& tmp_p
 	printf("--> Incremental update applied for %s\n", this->pkg_name.c_str());
 
 	return UPDATE_OK;
+}
+
+// ---------------------------------------------------------------------------
+// Actualizacion incremental en modo directo: igual que installUpdate(), pero el zip de
+// actualizacion se instala MIENTRAS se baja (por rangos), sin guardarlo en la SD.
+// Devuelve UPDATE_NOT_DIRECT si no se pudo usar el modo directo y hay que hacerlo con
+// downloadUpdateZip() + installUpdate() (el camino de siempre).
+// ---------------------------------------------------------------------------
+int Package::installUpdateDirect(const std::string& pkg_path)
+{
+#if !HBS_DIRECT_INSTALL
+	(void)pkg_path;
+	return UPDATE_NOT_DIRECT;
+#else
+	auto notDirect = [&](const std::string& why) {
+		printf("--> Actualizacion directa no usada: %s\n", why.c_str());
+		if (g_xfer.dirNote.empty())
+			g_xfer.dirNote = why;
+		return (int)UPDATE_NOT_DIRECT;
+	};
+	// mismo mensaje que el camino normal cuando el zip de actualizacion no se puede aplicar
+	auto fb = [this](const char* why) {
+		this->runtime_install_status = std::string("No se pudo aplicar la actualizacion:\n") + why;
+		return (int)UPDATE_FALLBACK;
+	};
+
+	if (this->update_url.empty())
+		return UPDATE_NOT_DIRECT;
+	if (!libgetDirectInstallEnabled())
+		return notDirect("desactivada (directo=0 en extraccion.cfg)");
+	if (libget_download_connections <= 1)
+		return notDirect("esta plataforma no usa conexiones en paralelo");
+	if (libget_cancelled())
+		return UPDATE_CANCELLED;
+
+	if (libget_status_callback != nullptr)
+		libget_status_callback(STATUS_ANALYZING, 1, 1);
+	if (networking_callback != nullptr)
+		networking_callback(nullptr, 1.0);
+
+	int conns = libgetDirectConnections();
+	if (conns <= 0)
+		conns = 4;
+	nspinstall::HttpByteSource src(this->update_url, conns);
+	std::string err;
+	if (!src.OpenByRangeProbe(err))
+		return notDirect(err);
+
+	zipdirect::Index idx;
+	if (!zipdirect::readIndex(src, src.Size(), idx))
+		return notDirect("no se pudo leer el indice del zip: " + idx.why);
+	if (libget_cancelled())
+		return UPDATE_CANCELLED;
+
+	const std::string pkgDir = pkg_path + this->pkg_name + "/";
+	const std::string manifestPath = pkgDir + "manifest.install";
+	const std::string infoPath = pkgDir + "info.json";
+	const std::string newManifestPath = manifestPath + ".new";
+	const std::string newInfoPath = infoPath + ".new";
+	auto cleanupStaging = [&]() {
+		std::remove(newManifestPath.c_str());
+		std::remove(newInfoPath.c_str());
+	};
+
+	Manifest oldManifest(manifestPath, ROOT_PATH);
+	if (!oldManifest.isValid())
+		return fb("El componente instalado no tiene un manifest valido, asi que no se puede aplicar la actualizacion.");
+
+	long mi = idx.find("manifest.install");
+	long ji = idx.find("info.json");
+	if (mi < 0 || ji < 0)
+		return fb("El zip de actualizacion debe incluir manifest.install e info.json.");
+
+	std::string mBytes, jBytes, why;
+	if (!zipdirect::readEntryBytes(src, idx, idx.entries[(size_t)mi], mBytes, 8u << 20, why) ||
+	    !zipdirect::readEntryBytes(src, idx, idx.entries[(size_t)ji], jBytes, 8u << 20, why))
+		return notDirect("no se pudo leer manifest/info del zip: " + why);
+
+	// la version dentro del info.json debe ser la que anuncia el repo
+	{
+		rapidjson::Document doc;
+		doc.Parse(jBytes.c_str());
+		std::string newVersion;
+		if (!doc.HasParseError() && doc.IsObject() && doc.HasMember("version") && doc["version"].IsString())
+			newVersion = doc["version"].GetString();
+		if (newVersion != this->version)
+			return fb("La version dentro del zip de actualizacion no coincide con la del repositorio.");
+	}
+
+	if (!directWriteSmall(newManifestPath, mBytes) || !directWriteSmall(newInfoPath, jBytes))
+	{
+		cleanupStaging();
+		this->runtime_install_status = "No se pudo escribir en la SD.\nRevisa que la SD no este llena ni protegida.";
+		return UPDATE_FAILED;
+	}
+
+	Manifest newManifest(newManifestPath, ROOT_PATH);
+	if (!newManifest.isValid())
+	{
+		cleanupStaging();
+		return fb("El manifest.install del zip de actualizacion no es valido.");
+	}
+
+	// plan: solo lo que viene en el zip (lo demas se da por "sin cambios")
+	zipdirect::Plan plan;
+	for (const auto& entry : newManifest.getEntries())
+	{
+		const long ei = idx.find(entry.zip_path);
+		if (ei < 0)
+			continue;
+		const zipdirect::Entry& en = idx.entries[(size_t)ei];
+
+		bool want = false;
+		switch (entry.operation)
+		{
+		case MEXTRACT:
+		case MUPDATE:
+			want = true;
+			break;
+		case MGET:
+		{
+			struct stat sb = {};
+			want = (stat(entry.path.c_str(), &sb) != 0);
+			break;
+		}
+		default:
+			break;
+		}
+		if (!want || en.isDir())
+			continue;
+		if (!en.unsupported.empty())
+		{
+			cleanupStaging();
+			return notDirect("archivo no compatible en el zip: " + en.unsupported);
+		}
+		if (directBadPath(entry.path))
+		{
+			cleanupStaging();
+			return notDirect("ruta de destino no valida");
+		}
+		plan.add((size_t)ei, entry.path);
+	}
+
+	// espacio en la SD (lo que se va a escribir)
+	{
+		struct statvfs vfs = {};
+		if (statvfs(ROOT_PATH, &vfs) == 0)
+		{
+			const std::uint64_t avail = (std::uint64_t)vfs.f_bavail * (std::uint64_t)vfs.f_frsize;
+			const std::uint64_t need = plan.uncompressedBytes(idx) + (8ull << 20);
+			if (avail < need)
+			{
+				cleanupStaging();
+				this->runtime_install_status = "No hay espacio suficiente en la SD: se necesitan unos " +
+				                               getHumanReadableBytes(need) + " y hay " + getHumanReadableBytes(avail) + " libres.";
+				return UPDATE_FAILED;
+			}
+		}
+	}
+
+	if (libget_status_callback != nullptr)
+		libget_status_callback(STATUS_DIRECT, 1, 1);
+	if (networking_callback != nullptr)
+		networking_callback(nullptr, 0.0);
+
+	printf("--> Actualizacion directa de [%s]: %zu archivos, %s en la SD, %d conexiones\n", this->pkg_name.c_str(),
+	       plan.targets.size(), getHumanReadableBytes(plan.uncompressedBytes(idx)).c_str(), conns);
+
+	zipdirect::Options opt;
+	opt.progress = [](double p) {
+		if (networking_callback != nullptr)
+			networking_callback(nullptr, p);
+	};
+	opt.openForWrite = [](const std::string& p) { return libgetOpenForWrite(p); };
+	opt.makeDir = [](const std::string& d) {
+		g_libget_created.beforeDir(d);
+		CreateSubfolder(d);
+	};
+
+	zipdirect::Stats st;
+	const zipdirect::Result res = zipdirect::run(src, idx, plan, opt, st, why);
+
+	g_xfer.dirNetBytes += st.netBytes;
+	g_xfer.dirFiles += st.files;
+	g_xfer.dirBytes += st.bytes;
+	g_xfer.dirSeconds += st.seconds;
+	g_xfer.dirInflateMs += st.inflateMs;
+	g_xfer.dirOpenMs += st.openMs;
+	g_xfer.dirWriteMs += st.writeMs;
+	g_xfer.dirCloseMs += st.closeMs;
+	g_xfer.dirRetries += st.retries;
+	g_xfer.dirConnSec += st.connSec;
+	g_xfer.dirWorkSec += st.workSec;
+	if (st.maxConns > g_xfer.dirConnsMax)
+		g_xfer.dirConnsMax = st.maxConns;
+
+	switch (res)
+	{
+	case zipdirect::Result::Ok:
+		break;
+	case zipdirect::Result::Cancelled:
+		cleanupStaging();
+		return UPDATE_CANCELLED;
+	case zipdirect::Result::Disk:
+		cleanupStaging();
+		this->runtime_install_status = "No se pudo escribir en la SD: " + why + "\nRevisa que la SD no este llena, bloqueada ni dañada.";
+		return UPDATE_FAILED;
+	case zipdirect::Result::Network:
+	case zipdirect::Result::Data:
+	default:
+		// a medias: lo ya escrito se sobreescribe al repetir con el camino normal
+		cleanupStaging();
+		return notDirect("fallo a mitad de la actualizacion (" + why + "), se repite con la descarga normal");
+	}
+
+	// igual que installUpdate(): primero el manifest nuevo y al final info.json (marca de version)
+	std::remove(manifestPath.c_str());
+	if (rename(newManifestPath.c_str(), manifestPath.c_str()) != 0)
+	{
+		cleanupStaging();
+		return UPDATE_FAILED;
+	}
+	std::remove(infoPath.c_str());
+	if (rename(newInfoPath.c_str(), infoPath.c_str()) != 0)
+	{
+		cleanupStaging();
+		return UPDATE_FAILED;
+	}
+
+	this->manifest = Manifest(manifestPath, ROOT_PATH);
+	this->runtime_used_direct = true;
+	printf("--> Actualizacion directa aplicada para %s\n", this->pkg_name.c_str());
+	return UPDATE_OK;
+#endif
 }
 
 void Package::removeTempDownloads(std::string_view tmp_path) const

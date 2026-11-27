@@ -10,6 +10,14 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+// Crea/trunca un archivo destino anotando los NUEVOS (para poder deshacer una cancelacion).
+// Lo usan la extraccion normal y la instalacion directa (ZipDirecto.hpp). Seguro entre hilos
+// solo si un unico hilo lo llama a la vez (la instalacion directa lo llama desde su hilo de escritura).
+int libgetOpenForWrite(const std::string& path);
+// ".get/extraccion.cfg": directo=0/1 y directo_conexiones=0..8
+bool libgetDirectInstallEnabled();
+int libgetDirectConnections();
+
 class Zip
 {
 public:

@@ -14,34 +14,13 @@ std::vector<std::unique_ptr<Package>> GetRepo::loadPackages()
 {
 	std::vector<std::unique_ptr<Package>> result;
 
-	// raw.githubusercontent.com (y CDNs similares) esta detras de una capa
-	// de cache (ej. Fastly) que puede servir una version vieja de repo.json
-	// durante varios minutos despues de que se publico una actualizacion.
-	// Se agrega un parametro con la hora actual para que cada consulta sea
-	// una URL distinta y el CDN no devuelva algo cacheado (mismo patron ya
-	// usado para apoyo.json en SupporterBenefit.cpp).
-	std::string directoryUrl = this->url + "/repo.json?nocache=" + std::to_string((long long)time(nullptr));
-
-	// fetch current repository json
+	// fetch current repository json (de internet; AdminRepo lo lee de un archivo de la SD)
 	std::string response;
-	bool success = downloadFileToMemoryNoCache(directoryUrl, &response);
+	bool success = fetchRepoJson(&response);
 
 #ifdef NETWORK_MOCK
 	mockPopulatePackages(&response);
 #endif
-
-	// attempt fallback to http in case of https repos failure
-	if (!success && (this->url.rfind("https", 0) == 0))
-	{
-		printf("--> Attempting http fallback for https repo \"%s\" after loading failure\n", this->name.c_str());
-
-		// update repo url
-		this->url.replace(0, 5, "http");
-		directoryUrl = this->url + "/repo.json?nocache=" + std::to_string((long long)time(nullptr));
-
-		// retry fetch
-		success = downloadFileToMemoryNoCache(directoryUrl, &response);
-	}
 
 	if (!success)
 	{
@@ -224,6 +203,34 @@ std::vector<std::unique_ptr<Package>> GetRepo::loadPackages()
 		result.push_back(std::move(package));
 	}
 	return result;
+}
+
+bool GetRepo::fetchRepoJson(std::string* response)
+{
+	// raw.githubusercontent.com (y CDNs similares) esta detras de una capa
+	// de cache (ej. Fastly) que puede servir una version vieja de repo.json
+	// durante varios minutos despues de que se publico una actualizacion.
+	// Se agrega un parametro con la hora actual para que cada consulta sea
+	// una URL distinta y el CDN no devuelva algo cacheado (mismo patron ya
+	// usado para apoyo.json en SupporterBenefit.cpp).
+	std::string directoryUrl = this->url + "/" + jsonFileName() + "?nocache=" + std::to_string((long long)time(nullptr));
+
+	bool success = downloadFileToMemoryNoCache(directoryUrl, response);
+
+	// attempt fallback to http in case of https repos failure
+	if (!success && (this->url.rfind("https", 0) == 0))
+	{
+		printf("--> Attempting http fallback for https repo \"%s\" after loading failure\n", this->name.c_str());
+
+		// update repo url
+		this->url.replace(0, 5, "http");
+		directoryUrl = this->url + "/" + jsonFileName() + "?nocache=" + std::to_string((long long)time(nullptr));
+
+		// retry fetch
+		success = downloadFileToMemoryNoCache(directoryUrl, response);
+	}
+
+	return success;
 }
 
 std::string GetRepo::getType() const

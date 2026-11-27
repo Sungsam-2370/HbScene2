@@ -96,7 +96,58 @@ public:
         return true;
     }
 
+    // Alternativa a Open() para servidores que no mandan "Accept-Ranges" en el
+    // HEAD pero si atienden Range: pide el primer byte y exige 206 con un
+    // Content-Range "bytes 0-0/total". Asi no se depende de una cabecera que
+    // algunos servidores o CDN omiten.
+    bool OpenByRangeProbe(std::string &error) {
+        RangeProbe rp;
+        long code = 0;
+
+        CURL *c = curl_easy_init();
+        if(!c) { error = "curl_easy_init fallo"; return false; }
+        setPlatformCurlFlags(c);
+        curl_easy_setopt(c, CURLOPT_URL, url_.c_str());
+        curl_easy_setopt(c, CURLOPT_RANGE, "0-0");
+        curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+        curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, &HttpByteSource::RangeProbeHeader);
+        curl_easy_setopt(c, CURLOPT_HEADERDATA, &rp);
+        curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, &HttpByteSource::DiscardBody);
+        curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 20L);
+        curl_easy_setopt(c, CURLOPT_TIMEOUT, 30L);
+        const CURLcode rc = curl_easy_perform(c);
+        if(rc == CURLE_OK) curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+        curl_easy_cleanup(c);
+
+        if(rc != CURLE_OK) {
+            error = std::string("No se pudo conectar: ") + curl_easy_strerror(rc);
+            return false;
+        }
+        if(code != 206) {
+            error = "El servidor no atiende rangos (HTTP " + std::to_string(code) + ")";
+            return false;
+        }
+        if(rp.total == 0) {
+            error = "El servidor no informo el tamano del archivo";
+            return false;
+        }
+
+        total_ = rp.total;
+        etag_  = rp.etag;
+        open_  = true;
+        return true;
+    }
+
     std::uint64_t Size() const { return total_; }
+
+    void SetTick(std::function<void()> tick) override { tick_ = std::move(tick); }
+    std::uint64_t BytesReceived() const override { return received_; }
+    int ActiveConnections() const override {
+        int n = 0;
+        for(const auto &w : workers_)
+            if(w.chunk >= 0) n++;
+        return n;
+    }
 
     bool Read(std::uint64_t offset, void *buf, std::size_t len) override {
         if(len == 0) return true;
@@ -144,6 +195,7 @@ public:
             curl_easy_setopt(w.easy, CURLOPT_WRITEDATA, &c);
             curl_easy_setopt(w.easy, CURLOPT_HEADERDATA, &c);
             c.range_ok = false;
+            c.counter = &received_;
             curl_multi_add_handle(multi_, w.easy);
             w.chunk = idx;
         };
@@ -169,6 +221,7 @@ public:
 
         while(!failed && next_deliver < nchunks) {
             if(libget_cancelled()) { failed = true; break; } // el usuario cancelo
+            if(tick_) tick_();                               // progreso / cancelacion de quien llama
             int running = 0;
             curl_multi_perform(multi_, &running);
 
@@ -190,6 +243,8 @@ public:
                 if(ok) {
                     c.done = true;
                 } else {
+                    // lo recibido de este intento no cuenta para el medidor
+                    received_ -= std::min<std::uint64_t>(received_, c.data.size());
                     std::printf("[http] trozo %ld fallo (curl=%d http=%ld rango_ok=%d recibido=%zu/%zu), intento %d\n",
                                 w->chunk, static_cast<int>(msg->data.result), http, (int)c.range_ok,
                                 c.data.size(), c.expected, c.retries + 1);
@@ -251,7 +306,43 @@ private:
         int retries = 0;
         bool range_ok = false; // el Content-Range de la respuesta es justo el rango pedido
         std::uint64_t total = 0; // tamano total del archivo (para validar Content-Range)
+        std::uint64_t *counter = nullptr; // bytes recibidos acumulados (medidor de velocidad)
     };
+
+    // Respuesta al pedido de prueba de OpenByRangeProbe().
+    struct RangeProbe {
+        std::string etag;
+        std::uint64_t total = 0;
+    };
+
+    static std::size_t RangeProbeHeader(char *data, std::size_t size, std::size_t nmemb, void *userp) {
+        auto *rp = static_cast<RangeProbe *>(userp);
+        const std::size_t n = size * nmemb;
+        const std::string raw(data, n);
+        const std::string low = Lower(raw);
+
+        if(low.compare(0, 5, "http/") == 0) {
+            // respuesta nueva (p. ej. despues de una redireccion): olvidar lo anterior
+            rp->etag.clear();
+            rp->total = 0;
+        } else if(low.compare(0, 5, "etag:") == 0) {
+            const std::size_t b = raw.find_first_not_of(" \t", 5);
+            const std::size_t e = raw.find_last_not_of(" \t\r\n");
+            if(b != std::string::npos && e != std::string::npos && e >= b)
+                rp->etag = raw.substr(b, e - b + 1);
+        } else if(low.compare(0, 14, "content-range:") == 0) {
+            unsigned long long a = 0, b = 0, t = 0;
+            const std::size_t p = low.find("bytes");
+            if(p != std::string::npos &&
+               std::sscanf(low.c_str() + p, "bytes %llu-%llu/%llu", &a, &b, &t) == 3 && a == 0)
+                rp->total = t;
+        }
+        return n;
+    }
+
+    static std::size_t DiscardBody(void *, std::size_t size, std::size_t nmemb, void *) {
+        return size * nmemb;
+    }
 
     struct Worker {
         CURL *easy = nullptr;
@@ -312,6 +403,7 @@ private:
         const std::size_t n = size * nmemb;
         if(c->data.size() + n > c->expected) return 0;
         c->data.append(static_cast<char *>(contents), n);
+        if(c->counter) *c->counter += n;
         return n;
     }
 
@@ -365,6 +457,9 @@ private:
     bool open_ = false;
     std::uint64_t total_ = 0;
     std::string etag_;
+
+    std::function<void()> tick_;   // ver SetTick
+    std::uint64_t received_ = 0;   // bytes recibidos (solo lo toca el hilo que llama a ReadRange)
 
     CURLM *multi_ = nullptr;
     curl_slist *headers_ = nullptr;

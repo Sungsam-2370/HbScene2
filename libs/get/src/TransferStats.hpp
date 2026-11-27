@@ -6,6 +6,8 @@
 // Todo inline en este header (sin .cpp) para no tocar el Makefile.
 // ---------------------------------------------------------------------------
 
+#include <string>
+
 struct TransferStats
 {
 	// --- descarga por tramos ---
@@ -25,6 +27,21 @@ struct TransferStats
 	double exInflateMs = 0;           // leer + descomprimir
 	double exWriteMs = 0;             // escribir (espera que no se solapo)
 	double exCloseMs = 0;             // cerrar
+
+	// --- instalacion directa (red, descomprimir y escribir a la vez) ---
+	unsigned long long dirNetBytes = 0; // bytes recibidos por la red
+	unsigned long long dirFiles = 0;
+	unsigned long long dirBytes = 0;    // bytes descomprimidos escritos en la SD
+	double dirSeconds = 0;
+	double dirInflateMs = 0;
+	double dirOpenMs = 0;
+	double dirWriteMs = 0;
+	double dirCloseMs = 0;
+	int dirConnsMax = 0;
+	double dirConnSec = 0;
+	double dirWorkSec = 0;
+	int dirRetries = 0;
+	std::string dirNote; // por que NO se uso (o se abandono) el modo directo; vacio si no aplica
 
 	void reset() { *this = TransferStats(); }
 };

@@ -39,6 +39,17 @@ public:
     // Hay codigo (descompresion NCZ a un temporal) que solo sabe trabajar con
     // rutas; con una fuente que no es un archivo local ese camino no existe.
     virtual std::string LocalPath() const { return std::string(); }
+
+    // Ganchos opcionales para la instalacion directa de zips (ZipDirecto.hpp).
+    // Por defecto no hacen nada, asi que el resto del codigo no se entera.
+    //  - SetTick: funcion que la fuente llama con frecuencia mientras espera la
+    //    red. Se llama SIEMPRE desde el hilo que llamo a ReadRange, asi que ahi
+    //    se puede tocar la interfaz.
+    //  - BytesReceived: bytes que ya llegaron por la red (para el medidor).
+    //  - ActiveConnections: conexiones que estan transfiriendo ahora mismo.
+    virtual void SetTick(std::function<void()> /*tick*/) {}
+    virtual std::uint64_t BytesReceived() const { return 0; }
+    virtual int ActiveConnections() const { return 0; }
 };
 
 // Archivo local (SD). Se comporta igual que el codigo anterior (fopen/fseek/fread).

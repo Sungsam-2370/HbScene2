@@ -78,6 +78,35 @@ inline std::string build()
 		}
 	}
 
+	// instalacion directa: se bajo, descomprimio y escribio a la vez
+	if (x.dirBytes > 0 && x.dirSeconds > 0.5)
+	{
+		const double mbs = (double)x.dirNetBytes / 1048576.0 / x.dirSeconds;
+		snprintf(buf, sizeof(buf), "Instalacion directa: %s en %s (red %.1f MB/s)\n", fmtBytes(x.dirBytes).c_str(),
+		         fmtTime(x.dirSeconds).c_str(), mbs);
+		out += buf;
+
+		if (x.dirWorkSec > 0.5)
+		{
+			snprintf(buf, sizeof(buf), "Conexiones activas: %.1f de %d | reintentos: %d\n",
+			         x.dirConnSec / x.dirWorkSec, x.dirConnsMax, x.dirRetries);
+			out += buf;
+		}
+
+		const double files = x.dirOpenMs + x.dirCloseMs;
+		const double sum = x.dirInflateMs + x.dirWriteMs + files;
+		if (sum > 0)
+		{
+			snprintf(buf, sizeof(buf), "Descomprimir %.0f %% | escribir %.0f %% | archivos %.0f %%\n",
+			         100.0 * x.dirInflateMs / sum, 100.0 * x.dirWriteMs / sum, 100.0 * files / sum);
+			out += buf;
+		}
+	}
+
+	// por que no se uso (o se abandono) la instalacion directa
+	if (!x.dirNote.empty())
+		out += "Instalacion directa no usada: " + x.dirNote + "\n";
+
 	while (!out.empty() && out.back() == '\n')
 		out.pop_back();
 	return out;

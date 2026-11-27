@@ -35,6 +35,7 @@
 #include "SupporterBenefit.hpp"
 #include "main.hpp"
 #include "TransferSummary.hpp"
+#include "../libs/get/src/ZipUtil.hpp"
 // gAtmosphereValid se declara en main.hpp y se define en main.cpp
 
 int AppDetails::lastFrameTime = 99;
@@ -44,6 +45,7 @@ static constexpr int CANCEL_HOLD_MS = 5000;
 static int gBHeldSince = 0;      // instante en que se presiono B (0 = no esta presionada)
 static int gLastHintSecs = -2;   // ultimo estado mostrado en el aviso (para no redibujar de mas)
 static int gLastPollTick = 0;
+static bool gOpIsUninstall = false; // la operacion en curso es un borrado: no se puede cancelar con B
 static bool gRestMode = false; // pantalla de descanso activa (solo durante una descarga/instalacion)
 
 // medidor de velocidad: ultima muestra (instante y bytes) y valor suavizado
@@ -76,8 +78,23 @@ static bool isMainDownloadAction(const Package& p)
 
 // --- espacio en la SD ---
 // Una sola fuente de numeros para el panel del detalle y para el aviso previo a descargar.
-//  - minimum: lo estrictamente necesario (directa: descarga; zip: descarga + extraido)
-//  - recommended: minimo + margen (directa x1.4, zip x1.3)
+// Segun como se vaya a instalar el componente:
+//  - zip normal ("Descarga + Instalacion"): el zip se guarda y luego se extrae,
+//    asi que hace falta filesize + extracted.
+//  - descarga por rangos ("Descarga directa"): el zip NO se guarda, solo extracted.
+//  - "instalacion_directa" (NSP/NSZ): tampoco se guarda el archivo, solo extracted.
+// En todos los casos el recomendado = lo necesario x1.1 (10 % de margen).
+//  - minimum: lo estrictamente necesario (sin margen); por debajo se bloquea
+//  - recommended: minimum + 10 %
+enum SdMode
+{
+	SD_ZIP,   // "Descarga + Instalacion"
+	SD_RANGE, // "Descarga directa"
+	SD_NSP,   // "Instalacion Directa"
+	SD_UPDATE,        // "Actualizacion" (zip incremental que se guarda y se extrae)
+	SD_UPDATE_DIRECT  // "Actualizacion directa" (zip incremental por rangos, sin guardarlo)
+};
+
 struct SdSpace
 {
 	uint64_t freeBytes = 0;
@@ -85,9 +102,35 @@ struct SdSpace
 	uint64_t recommended = 0;
 	bool freeKnown = false;
 	bool needKnown = false;
+	SdMode mode = SD_ZIP;
 };
 
-static SdSpace computeSdSpace(Get* get, const Package& package)
+static const char* sdModeLabel(SdMode m)
+{
+	switch (m)
+	{
+	case SD_RANGE:
+		return "Descarga directa";
+	case SD_NSP:
+		return "Instalacion Directa";
+	case SD_UPDATE:
+		return "Actualizacion";
+	case SD_UPDATE_DIRECT:
+		return "Actualizacion directa";
+	default:
+		return "Descarga + Instalacion";
+	}
+}
+
+// rangeState: resultado de la consulta de rangos del servidor (rangeprobe::State).
+// Mientras no se sepa (Unknown) se usa el calculo del zip normal, que es el mas exigente.
+// updateBytes > 0: el componente se va a actualizar con el zip incremental y ese es su tamano.
+//  - si el servidor admite rangos (updateExtracted > 0): el zip no se guarda, solo hace falta
+//    lo extraido (recomendado = extraido x1.1)
+//  - si no: el zip se guarda Y se extrae, y lo extraido no se sabe sin bajarlo; se toma el tamano
+//    del zip como base y se duplica: recomendado = zip x2 x1.1
+static SdSpace computeSdSpace(Get* get, const Package& package, int rangeState, uint64_t updateBytes = 0,
+                              uint64_t updateExtracted = 0)
 {
 	SdSpace r;
 	if (get)
@@ -100,18 +143,112 @@ static SdSpace computeSdSpace(Get* get, const Package& package)
 			r.freeKnown = true;
 		}
 	}
-	if (package.isDirectOnly())
+
+	// tamano extraido; si el repo no lo trae se usa el de la descarga como aproximacion
+	const uint64_t extracted = package.getExtractedSize() > 0 ? package.getExtractedSize() : package.getDownloadSize();
+
+	if (updateBytes > 0 && updateExtracted > 0)
 	{
-		r.minimum = package.getDownloadSize();
-		r.recommended = r.minimum + r.minimum * 4 / 10;
+		r.mode = SD_UPDATE_DIRECT;
+		r.minimum = updateExtracted;
+	}
+	else if (updateBytes > 0)
+	{
+		r.mode = SD_UPDATE;
+		r.minimum = updateBytes * 2;
+	}
+	else if (package.isDirectOnly())
+	{
+		r.mode = SD_NSP;
+		r.minimum = extracted;
+	}
+	else if (rangeState == rangeprobe::Yes)
+	{
+		r.mode = SD_RANGE;
+		r.minimum = extracted;
 	}
 	else
 	{
+		r.mode = SD_ZIP;
 		r.minimum = package.getDownloadSize() + package.getExtractedSize();
-		r.recommended = r.minimum + r.minimum * 3 / 10;
 	}
+	r.recommended = r.minimum + r.minimum / 10;
 	r.needKnown = r.minimum > 0;
 	return r;
+}
+
+void AppDetails::updateSdPanel()
+{
+	auto tr = [](const char* key, const char* fallback) {
+		std::string t = i18n(key);
+		return (t == key) ? std::string(fallback) : t;
+	};
+
+	this->rangeShown = rangeShared ? rangeShared->state.load() : (int)rangeprobe::No;
+	this->updateShown = updateShared ? updateShared->state.load() : (int)rangeprobe::No;
+	const uint64_t updBytes = (updateShared && updateShown == rangeprobe::Yes) ? (uint64_t)updateShared->size.load() : 0;
+	// extraido del zip de actualizacion: solo si el servidor admite rangos Y el modo directo esta activo
+	uint64_t updExtracted = 0;
+#if HBS_RANGE_PROBE
+	if (updBytes > 0 && updateShared->range.load() && libgetDirectInstallEnabled() && libget_download_connections > 1)
+		updExtracted = (uint64_t)updateShared->usize.load();
+#endif
+	const SdSpace sd = computeSdSpace(get, *package, this->rangeShown, updBytes, updExtracted);
+	const uint64_t freeBytes = sd.freeBytes;
+	const uint64_t recommended = sd.recommended;
+	const bool freeKnown = sd.freeKnown;
+	const bool needKnown = sd.needKnown;
+
+	CST_Color* status = &white; // sin datos suficientes: color normal
+	if (freeKnown && needKnown)
+		status = (freeBytes >= recommended) ? &sdGood : &sdBad;
+
+	sdFree.setText(tr("details.sdfree", "Espacio libre en SD:"));
+	sdFree.update();
+	sdFreeVal.setText(freeKnown ? getHumanReadableBytes(freeBytes) : std::string("N/D"));
+	sdFreeVal.setColorPtr(status);
+	sdFreeVal.update();
+
+	sdMode.setText(sdModeLabel(sd.mode));
+	sdMode.update();
+
+	sdNeed.setText(tr("details.sdrecommended", "Espacio recomendado:"));
+	sdNeed.update();
+	sdNeedVal.setText(needKnown ? getHumanReadableBytes(recommended) : std::string("N/D"));
+	sdNeedVal.setColorPtr(status);
+	sdNeedVal.update();
+
+	const int gap = 12 / SCALER;
+	const int tight = 2 / SCALER;
+	const int px = SCREEN_WIDTH - 310;
+	// primero el tipo de instalacion y el recomendado, despues el libre
+	sdMode.position(px, details.y + details.height + gap);
+	sdNeed.position(px, sdMode.y + sdMode.height + tight);
+	sdNeedVal.position(px, sdNeed.y + sdNeed.height + tight);
+	sdFree.position(px, sdNeedVal.y + sdNeedVal.height + gap);
+	sdFreeVal.position(px, sdFree.y + sdFree.height + tight);
+}
+
+void AppDetails::refreshDetails()
+{
+	int mode = 0;
+	uint64_t bytes = 0;
+	if (updateShared)
+	{
+		const int st = updateShared->state.load();
+		if (st == rangeprobe::Unknown)
+			mode = 1;
+		else if (st == rangeprobe::Yes)
+		{
+			mode = 2;
+			bytes = (uint64_t)updateShared->size.load();
+		}
+		else
+			mode = 3;
+	}
+	details.setText(getPackageDetails(package, mode, bytes).c_str());
+	details.update();
+	updateSdPanel(); // reacomoda tambien el panel de espacio (depende del alto de los detalles)
 }
 
 AppDetails::AppDetails(Package& package, AppList* appList, AppCard* appCard)
@@ -130,6 +267,7 @@ AppDetails::AppDetails(Package& package, AppList* appList, AppCard* appCard)
 	, details(getPackageDetails(&package).c_str(), 20 / SCALER, &white, false, 300)
 	, sdFree(" ", 20 / SCALER, &white, false, 300)
 	, sdFreeVal(" ", 20 / SCALER, &white, false, 300)
+	, sdMode(" ", 20 / SCALER, &white, false, 300)
 	, sdNeed(" ", 20 / SCALER, &white, false, 300)
 	, sdNeedVal(" ", 20 / SCALER, &white, false, 300)
 	, content(&package, appList->useBannerIcons)
@@ -271,45 +409,27 @@ AppDetails::AppDetails(Package& package, AppList* appList, AppCard* appCard)
 
 	// espacio libre en la SD y espacio recomendado, debajo de los detalles
 	{
-		auto tr = [](const char* key, const char* fallback) {
-			std::string t = i18n(key);
-			return (t == key) ? std::string(fallback) : t;
-		};
+		// ¿se podra instalar por rangos? (solo Switch, con el modo directo activo y un .zip
+		// que no sea ya una instalacion directa). Se averigua en segundo plano; mientras tanto
+		// el panel muestra el calculo del zip normal.
+		std::string probeUrl;
+#if HBS_RANGE_PROBE
+		if (!package.isDirectOnly() && package.getStatus() != INSTALLED && libgetDirectInstallEnabled() &&
+		    libget_download_connections > 1 && package.getUrlFileExt() == ".zip")
+			probeUrl = package.getBaseZipUrl();
+#endif
+		this->rangeShared = probeUrl.empty() ? nullptr : rangeprobe::start(probeUrl);
 
-		const SdSpace sd = computeSdSpace(get, package);
-		const uint64_t freeBytes = sd.freeBytes;
-		const uint64_t recommended = sd.recommended;
-		const bool freeKnown = sd.freeKnown;
-		const bool needKnown = sd.needKnown;
+		// actualizacion incremental aplicable: se consulta cuanto pesa su zip
+		if (package.getStatus() == UPDATE && package.canUseUpdateZip())
+			this->updateShared = rangeprobe::startSize(package.getUpdateUrl());
 
-		CST_Color* status = &white; // sin datos suficientes: color normal
-		if (freeKnown && needKnown)
-			status = (freeBytes >= recommended) ? &sdGood : &sdBad;
-
-		sdFree.setText(tr("details.sdfree", "Espacio libre en SD:"));
-		sdFree.update();
-		sdFreeVal.setText(freeKnown ? getHumanReadableBytes(freeBytes) : std::string("N/D"));
-		sdFreeVal.setColorPtr(status);
-		sdFreeVal.update();
-
-		sdNeed.setText(tr("details.sdrecommended", "Espacio recomendado:"));
-		sdNeed.update();
-		sdNeedVal.setText(needKnown ? getHumanReadableBytes(recommended) : std::string("N/D"));
-		sdNeedVal.setColorPtr(status);
-		sdNeedVal.update();
-
-		const int gap = 12 / SCALER;
-		const int tight = 2 / SCALER;
-		const int px = SCREEN_WIDTH - 310;
-		// primero el recomendado, despues el libre
-		sdNeed.position(px, details.y + details.height + gap);
-		sdNeedVal.position(px, sdNeed.y + sdNeed.height + tight);
-		sdFree.position(px, sdNeedVal.y + sdNeedVal.height + gap);
-		sdFreeVal.position(px, sdFree.y + sdFree.height + tight);
 		super::append(&sdFree);
 		super::append(&sdFreeVal);
+		super::append(&sdMode);
 		super::append(&sdNeed);
 		super::append(&sdNeedVal);
+		refreshDetails();
 	}
 
 	// the scrollable portion of the app details page
@@ -498,8 +618,19 @@ AppDetails::~AppDetails()
 	}
 }
 
-std::string AppDetails::getPackageDetails(Package* package)
+std::string AppDetails::getPackageDetails(Package* package, int updateMode, uint64_t updateBytes)
 {
+	// con "actualizacion" aplicable, en lugar del tamano de descarga se muestra el de ese zip
+	std::string sizeLine;
+	if (updateMode == 0)
+		sizeLine = i18n("details.size") + " " + package->getHumanDownloadSize();
+	else if (updateMode == 2)
+		sizeLine = "Actualizacion: ~" + getHumanReadableBytes(updateBytes);
+	else if (updateMode == 1)
+		sizeLine = "Actualizacion: calculando...";
+	else
+		sizeLine = "Actualizacion: N/D";
+
 	// lots of details that we know about the package
 	std::stringstream more_details;
 	more_details << package->getTitle() << "\n\n"
@@ -509,7 +640,7 @@ std::string AppDetails::getPackageDetails(Package* package)
 				 << i18n("details.license") << " " << package->getLicense() << "\n\n"
 				 // << i18n("details.downloads") << " " << i18n_number(package->getDownloadCount()) << "\n"
 				 << i18n("details.updated") << " " << i18n_date(package->getUpdatedAtTimestamp())<< "\n\n"	 
-				 << i18n("details.size") << " " << package->getHumanDownloadSize() << "\n\n";
+				 << sizeLine << "\n\n";
 	return more_details.str();
 }
 
@@ -562,7 +693,7 @@ void AppDetails::proceed()
 	// bloquea; si alcanza pero queda justo (menos del recomendado) se pide confirmacion.
 	if (!isUninstall() && !(package->getStatus() == UPDATE && package->canUseUpdateZip()))
 	{
-		const SdSpace sd = computeSdSpace(get, *package);
+		const SdSpace sd = computeSdSpace(get, *package, rangeShared ? rangeShared->state.load() : (int)rangeprobe::No);
 		if (sd.freeKnown && sd.needKnown)
 		{
 			auto mb = [](uint64_t b) { return std::to_string((b + 1048575) / 1048576) + " MB"; };
@@ -594,6 +725,7 @@ void AppDetails::proceed()
 	}
 
 	this->operating = true;
+	gOpIsUninstall = isUninstall();
 	// event->update();
 
 	// estado de cancelacion limpio para esta operacion
@@ -988,6 +1120,10 @@ void AppDetails::proceed()
 			{
 				message = "Descarga e instalacion completadas con exito.";
 			}
+			else if (package->runtime_used_direct)
+			{
+				message = "Instalacion directa completada con exito.";
+			}
 			else
 			{
 				message = "Descarga, extraccion";
@@ -1296,6 +1432,11 @@ void AppDetails::render(Element* parent)
 	if (this->parent == NULL)
 		this->parent = parent;
 
+	// termino la consulta de rangos del servidor: se rehace el panel de espacio
+	if ((rangeShared && rangeShared->state.load() != rangeShown) ||
+	    (updateShared && updateShared->state.load() != updateShown))
+		refreshDetails();
+
 	// pantalla de descanso: en lugar de la interfaz se dibuja solo el cuadro negro
 	if (gRestMode && this->operating)
 	{
@@ -1341,7 +1482,7 @@ void AppDetails::render(Element* parent)
 	CST_Rect clip = { 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT - SIDEBAR_FOOTER_HEIGHT };
 	SDL_RenderSetClipRect(RootDisplay::renderer, &clip);
 	for (Element* e : elements)
-		if (e == &details || e == &sdFree || e == &sdFreeVal || e == &sdNeed || e == &sdNeedVal || e == &content)
+		if (e == &details || e == &sdFree || e == &sdFreeVal || e == &sdMode || e == &sdNeed || e == &sdNeedVal || e == &content)
 			e->render(this);
 	SDL_RenderSetClipRect(RootDisplay::renderer, NULL);
 
@@ -1361,7 +1502,7 @@ void AppDetails::render(Element* parent)
 	// 6. Todo lo demas (barra de progreso, avisos, captura a pantalla completa...)
 	// va encima de la barra, sin recorte
 	for (Element* e : elements)
-		if (e != &details && e != &sdFree && e != &sdFreeVal && e != &sdNeed && e != &sdNeedVal && e != &content && !isFooterButton(e))
+		if (e != &details && e != &sdFree && e != &sdFreeVal && e != &sdMode && e != &sdNeed && e != &sdNeedVal && e != &content && !isFooterButton(e))
 			e->render(this);
 #endif
 }
@@ -1376,19 +1517,21 @@ int AppDetails::updatePopupStatus(int status, int num, int num_total)
 		AppDetails* popup = (AppDetails*)screen;
 		Package* package = popup->package;
 
-		if (status < 0 || status >= 5) return 0;
-		std::string statuses[6] = {
+		// 0..4 de siempre, 5 (analizando) sigue sin mostrarse, 6 = instalacion directa
+		if (status < 0 || (status >= 5 && status != STATUS_DIRECT)) return 0;
+		std::string statuses[7] = {
 			i18n("details.download.verb") + " ",
 			"Extrayendo ",
 			i18n("details.remove.verb") + " ",
 			i18n("details.reloading"),
 			i18n("details.syncing") + " ",
-			i18n("details.analyzing") + " "
+			i18n("details.analyzing") + " ",
+			"Instalacion directa de "
 		};
 
 		statusText << statuses[status];
 
-		if (status <= STATUS_REMOVING)
+		if (status <= STATUS_REMOVING || status == STATUS_DIRECT)
 			statusText << package->getTitle();
 
 		statusText << "...";
@@ -1404,7 +1547,8 @@ int AppDetails::updatePopupStatus(int status, int num, int num_total)
 		popup->downloadStatus.update();
 
 		// el medidor solo tiene sentido en la fase de descarga
-		popup->showSpeed = (status == STATUS_DOWNLOADING);
+		// (en la instalacion directa se baja y se instala a la vez, asi que tambien se muestra)
+		popup->showSpeed = (status == STATUS_DOWNLOADING || status == STATUS_DIRECT);
 		popup->restSpeedStr = (status == 1) ? "Extrayendo" : " "; // 1 = extraccion
 		gSpeedLastTick = 0;
 		if (!popup->showSpeed)
@@ -1425,6 +1569,9 @@ void AppDetails::pollCancel(bool force)
 {
 	AppDetails* popup = (AppDetails*)RootDisplay::subscreen;
 	if (popup == NULL || !popup->operating || popup->parent == NULL)
+		return;
+	// al borrar ya hubo confirmacion: B no cancela (ni se atiende desde aqui)
+	if (gOpIsUninstall)
 		return;
 
 	int now = CST_GetTicks();

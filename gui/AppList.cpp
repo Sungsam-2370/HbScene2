@@ -789,6 +789,10 @@ void AppList::cycleSort()
 {
 	reorient();
 	sortMode = (sortMode + 1) % TOTAL_SORTS;
+	// "por descargas" ya no se ofrece: el servidor no lleva ese conteo (todos los
+	// componentes tendrian 0 y el orden no significaria nada)
+	if (sortMode == POPULARITY)
+		sortMode = (sortMode + 1) % TOTAL_SORTS;
 	update();
 }
 

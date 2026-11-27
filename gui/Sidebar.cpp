@@ -5,6 +5,7 @@
 #include "FooterStyle.hpp"
 #include "SupporterBenefit.hpp"
 #include "main.hpp"
+#include "../libs/get/src/AdminMode.hpp"
 
 #ifndef APP_VERSION
 #define APP_VERSION "0.0.0"
@@ -20,7 +21,7 @@ Sidebar::Sidebar()
 	, subtitle("v" APP_VERSION " (" __DATE__ ")", 18, &HBAS::ThemeManager::textPrimary)
 #else
 	, title("Switch Scene Eshop", 22, &HBAS::ThemeManager::textPrimary)
-	, subtitle(APP_VERSION " para " PLATFORM, 18, &HBAS::ThemeManager::textPrimary)
+	, subtitle(hbsAdminFileExists() ? std::string(APP_VERSION " administrador") : std::string(APP_VERSION " para " PLATFORM), 18, &HBAS::ThemeManager::textPrimary)
 #endif
 {
 	// a sidebar consists of:
