@@ -641,7 +641,7 @@ int Package::installDirect(const std::string& pkg_path, int zipIndex, int zipTot
 
 	int conns = libgetDirectConnections();
 	if (conns <= 0)
-		conns = 4;
+		conns = 8;
 	nspinstall::HttpByteSource src(url, conns);
 	std::string err;
 	// se exige una respuesta 206 real a un pedido por rango (no basta con la cabecera Accept-Ranges)
@@ -1200,7 +1200,7 @@ int Package::installUpdateDirect(const std::string& pkg_path)
 
 	int conns = libgetDirectConnections();
 	if (conns <= 0)
-		conns = 4;
+		conns = 8;
 	nspinstall::HttpByteSource src(this->update_url, conns);
 	std::string err;
 	if (!src.OpenByRangeProbe(err))

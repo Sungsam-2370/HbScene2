@@ -38,7 +38,7 @@ std::atomic<uint64_t> gWriteBytes{ 0 };
 //   bloque_kb=2048  (tamaño de bloque al descomprimir/escribir archivos grandes, 128..16384)
 //   lectura_kb=2048 (tamaño de las lecturas del zip, 64..16384)
 //   directo=1       (1 = instalar sin guardar el zip si el servidor lo permite, 0 = siempre el camino normal)
-//   directo_conexiones=4 (conexiones de la instalacion directa, 1..8; 0 = automatico)
+//   directo_conexiones=8 (conexiones de la instalacion directa, 1..8; 0 = automatico = 8)
 struct ExtractCfg
 {
 	bool async = true;

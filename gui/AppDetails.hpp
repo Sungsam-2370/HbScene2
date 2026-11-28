@@ -85,6 +85,7 @@ private:
 	TextElement details;
 	TextElement sdFree;    // titulo: espacio libre en la SD (siempre blanco)
 	TextElement sdFreeVal; // cantidad (verde / rojo)
+	TextElement installedTag; // "Juego instalado" (verde) cuando ya esta instalado y al dia
 	TextElement sdMode;    // tipo de instalacion: "Descarga + Instalacion" / "Descarga directa" / "Instalacion Directa"
 	TextElement sdNeed;    // titulo: espacio recomendado (siempre blanco)
 	TextElement sdNeedVal; // cantidad (verde / rojo)

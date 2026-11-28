@@ -199,9 +199,17 @@ void AppDetails::updateSdPanel()
 	const bool freeKnown = sd.freeKnown;
 	const bool needKnown = sd.needKnown;
 
+	// instalado y al dia: en lugar del tamano de descarga y el espacio recomendado se muestra
+	// cuanto ocupa en la SD (lo que se recupera al borrarlo)
+	const bool installed = (package->getStatus() == INSTALLED);
+
 	CST_Color* status = &white; // sin datos suficientes: color normal
-	if (freeKnown && needKnown)
+	if (!installed && freeKnown && needKnown)
 		status = (freeBytes >= recommended) ? &sdGood : &sdBad;
+
+	uint64_t occupied = package->getExtractedSize();
+	if (occupied == 0 && package->isDirectOnly())
+		occupied = package->getDownloadSize(); // NSP/NSZ: el archivo es lo que ocupa
 
 	sdFree.setText(tr("details.sdfree", "Espacio libre en SD:"));
 	sdFree.update();
@@ -209,21 +217,36 @@ void AppDetails::updateSdPanel()
 	sdFreeVal.setColorPtr(status);
 	sdFreeVal.update();
 
-	sdMode.setText(sdModeLabel(sd.mode));
+	installedTag.setText(installed ? "Juego instalado" : " ");
+	installedTag.update();
+
+	sdMode.setText(installed ? std::string(" ") : std::string(sdModeLabel(sd.mode)));
 	sdMode.update();
 
-	sdNeed.setText(tr("details.sdrecommended", "Espacio recomendado:"));
+	if (installed)
+	{
+		sdNeed.setText("El juego ocupa:");
+		sdNeedVal.setText(occupied > 0 ? getHumanReadableBytes(occupied) : std::string("N/D"));
+	}
+	else
+	{
+		sdNeed.setText(tr("details.sdrecommended", "Espacio recomendado:"));
+		sdNeedVal.setText(needKnown ? getHumanReadableBytes(recommended) : std::string("N/D"));
+	}
 	sdNeed.update();
-	sdNeedVal.setText(needKnown ? getHumanReadableBytes(recommended) : std::string("N/D"));
 	sdNeedVal.setColorPtr(status);
 	sdNeedVal.update();
 
 	const int gap = 12 / SCALER;
 	const int tight = 2 / SCALER;
 	const int px = SCREEN_WIDTH - 310;
-	// primero el tipo de instalacion y el recomendado, despues el libre
-	sdMode.position(px, details.y + details.height + gap);
-	sdNeed.position(px, sdMode.y + sdMode.height + tight);
+	// debajo de los detalles: etiqueta de instalado (verde), tipo de instalacion, recomendado y libre
+	int y = details.y + details.height + gap;
+	installedTag.position(px, y);
+	if (installed)
+		y = installedTag.y + installedTag.height + gap;
+	sdMode.position(px, y);
+	sdNeed.position(px, installed ? y : sdMode.y + sdMode.height + tight);
 	sdNeedVal.position(px, sdNeed.y + sdNeed.height + tight);
 	sdFree.position(px, sdNeedVal.y + sdNeedVal.height + gap);
 	sdFreeVal.position(px, sdFree.y + sdFree.height + tight);
@@ -233,7 +256,9 @@ void AppDetails::refreshDetails()
 {
 	int mode = 0;
 	uint64_t bytes = 0;
-	if (updateShared)
+	if (package->getStatus() == INSTALLED)
+		mode = 4; // instalado y sin actualizacion pendiente
+	else if (updateShared)
 	{
 		const int st = updateShared->state.load();
 		if (st == rangeprobe::Unknown)
@@ -267,6 +292,7 @@ AppDetails::AppDetails(Package& package, AppList* appList, AppCard* appCard)
 	, details(getPackageDetails(&package).c_str(), 20 / SCALER, &white, false, 300)
 	, sdFree(" ", 20 / SCALER, &white, false, 300)
 	, sdFreeVal(" ", 20 / SCALER, &white, false, 300)
+	, installedTag(" ", 20 / SCALER, &sdGood, false, 300)
 	, sdMode(" ", 20 / SCALER, &white, false, 300)
 	, sdNeed(" ", 20 / SCALER, &white, false, 300)
 	, sdNeedVal(" ", 20 / SCALER, &white, false, 300)
@@ -424,6 +450,7 @@ AppDetails::AppDetails(Package& package, AppList* appList, AppCard* appCard)
 		if (package.getStatus() == UPDATE && package.canUseUpdateZip())
 			this->updateShared = rangeprobe::startSize(package.getUpdateUrl());
 
+		super::append(&installedTag);
 		super::append(&sdFree);
 		super::append(&sdFreeVal);
 		super::append(&sdMode);
@@ -622,7 +649,9 @@ std::string AppDetails::getPackageDetails(Package* package, int updateMode, uint
 {
 	// con "actualizacion" aplicable, en lugar del tamano de descarga se muestra el de ese zip
 	std::string sizeLine;
-	if (updateMode == 0)
+	if (updateMode == 4)
+		sizeLine = ""; // instalado y al dia: no se muestra el tamano de descarga (ver installedTag)
+	else if (updateMode == 0)
 		sizeLine = i18n("details.size") + " " + package->getHumanDownloadSize();
 	else if (updateMode == 2)
 		sizeLine = "Actualizacion: ~" + getHumanReadableBytes(updateBytes);
@@ -641,7 +670,11 @@ std::string AppDetails::getPackageDetails(Package* package, int updateMode, uint
 				 // << i18n("details.downloads") << " " << i18n_number(package->getDownloadCount()) << "\n"
 				 << i18n("details.updated") << " " << i18n_date(package->getUpdatedAtTimestamp())<< "\n\n"	 
 				 << sizeLine << "\n\n";
-	return more_details.str();
+	std::string out = more_details.str();
+	if (updateMode == 4)
+		while (!out.empty() && out.back() == '\n')
+			out.pop_back(); // sin lineas en blanco al final
+	return out;
 }
 
 std::string AppDetails::getAction(Package* package)
@@ -1483,7 +1516,7 @@ void AppDetails::render(Element* parent)
 	CST_Rect clip = { 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT - SIDEBAR_FOOTER_HEIGHT };
 	SDL_RenderSetClipRect(RootDisplay::renderer, &clip);
 	for (Element* e : elements)
-		if (e == &details || e == &sdFree || e == &sdFreeVal || e == &sdMode || e == &sdNeed || e == &sdNeedVal || e == &content)
+		if (e == &details || e == &sdFree || e == &sdFreeVal || e == &installedTag || e == &sdMode || e == &sdNeed || e == &sdNeedVal || e == &content)
 			e->render(this);
 	SDL_RenderSetClipRect(RootDisplay::renderer, NULL);
 
@@ -1503,7 +1536,7 @@ void AppDetails::render(Element* parent)
 	// 6. Todo lo demas (barra de progreso, avisos, captura a pantalla completa...)
 	// va encima de la barra, sin recorte
 	for (Element* e : elements)
-		if (e != &details && e != &sdFree && e != &sdFreeVal && e != &sdMode && e != &sdNeed && e != &sdNeedVal && e != &content && !isFooterButton(e))
+		if (e != &details && e != &sdFree && e != &sdFreeVal && e != &installedTag && e != &sdMode && e != &sdNeed && e != &sdNeedVal && e != &content && !isFooterButton(e))
 			e->render(this);
 #endif
 }
