@@ -9,18 +9,25 @@
 // El resultado se guarda por servidor (esquema + host), asi que solo la primera vez
 // que se abre un componente de un servidor se hace la consulta.
 // Todo en este header (sin .cpp) para no tocar el Makefile.
+//
+// IMPORTANTE: todo corre en el hilo principal, SIN hilos propios: las consultas son
+// peticiones curl no bloqueantes (curl_multi) que avanzan con rangeprobe::tick(), que se
+// llama en cada cuadro de la pantalla de detalles. (Una version anterior usaba un hilo
+// aparte y cerraba la app al abrir un componente en la consola.)
 // ---------------------------------------------------------------------------
 
 #include <atomic>
+#include <cstring>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <string>
-#include <thread>
+#include <vector>
 
 #if defined(SWITCH) && !defined(NETWORK_MOCK)
 #define HBS_RANGE_PROBE 1
-#include "../libs/get/src/nspinstall/HttpByteSource.hpp"
+#include <curl/curl.h>
+#include <strings.h>
+#include "../libs/get/src/Utils.hpp" // setPlatformCurlFlags()
 #include "../libs/get/src/ZipDirecto.hpp"
 #else
 #define HBS_RANGE_PROBE 0
@@ -33,24 +40,12 @@ enum State { Unknown = 0, Yes = 1, No = 2 };
 struct Shared
 {
 	std::atomic<int> state{Unknown};
-	std::atomic<unsigned long long> size{0}; // solo startSize(): bytes del archivo remoto (0 = no se supo)
+	std::atomic<unsigned long long> size{0};  // solo startSize(): bytes del archivo remoto (0 = no se supo)
 	std::atomic<unsigned long long> usize{0}; // solo startSize(): bytes que ocupan los archivos ya extraidos (0 = no se supo)
 	std::atomic<bool> range{false};           // solo startSize(): el servidor admite rangos (se puede instalar directo)
 };
 
-inline std::mutex& cacheMutex()
-{
-	static std::mutex m;
-	return m;
-}
-
-inline std::map<std::string, int>& cache()
-{
-	static std::map<std::string, int> c;
-	return c;
-}
-
-// "https://host" de una URL (clave del cache)
+// "https://host" de una URL (clave del cache de start())
 inline std::string hostKey(const std::string& url)
 {
 	size_t s = url.find("://");
@@ -58,111 +53,338 @@ inline std::string hostKey(const std::string& url)
 	return url.substr(0, e);
 }
 
-// Empieza la consulta. Si ya se sabe el resultado de ese servidor, el estado sale listo.
-// Si no se puede usar el modo directo en esta plataforma, sale "No" de inmediato.
-inline std::shared_ptr<Shared> start(const std::string& url)
-{
-	auto sh = std::make_shared<Shared>();
 #if HBS_RANGE_PROBE
-	if (url.empty())
+
+namespace detail {
+
+constexpr unsigned long long kTailBytes = 1024ull * 1024; // cola del zip que se pide para leer su indice
+
+// ByteSource sobre un trozo ya descargado (la cola del zip): lo que no este dentro, falla.
+struct BufferSource : nspinstall::ByteSource
+{
+	std::string buf;
+	unsigned long long base = 0;
+	bool Read(std::uint64_t off, void* b, std::size_t len) override
 	{
-		sh->state = No;
-		return sh;
+		if (off < base || off + len > base + buf.size())
+			return false;
+		memcpy(b, buf.data() + (off - base), len);
+		return true;
 	}
-	const std::string key = hostKey(url);
+	bool ReadRange(std::uint64_t off, std::uint64_t size, const WriteFn& w) override
 	{
-		std::lock_guard<std::mutex> lk(cacheMutex());
-		auto it = cache().find(key);
-		if (it != cache().end())
-		{
-			sh->state = it->second;
-			return sh;
-		}
+		if (off < base || off + size > base + buf.size())
+			return false;
+		return size == 0 || w(buf.data() + (off - base), (std::size_t)size);
 	}
-	std::thread([sh, url, key]() {
-		std::string err;
-		nspinstall::HttpByteSource src(url, 1);
-		const int res = src.OpenByRangeProbe(err) ? Yes : No;
-		{
-			std::lock_guard<std::mutex> lk(cacheMutex());
-			cache()[key] = res;
-		}
-		sh->state = res;
-	}).detach();
-#else
-	(void)url;
-	sh->state = No;
-#endif
-	return sh;
+};
+
+enum Phase { PROBE, TAIL, HEAD };
+
+struct Job
+{
+	CURL* easy = nullptr;
+	curl_slist* hdrs = nullptr;
+	std::shared_ptr<Shared> sh;
+	std::string url, key;
+	bool wantSize = false;
+	Phase phase = PROBE;
+	unsigned long long total = 0;
+	std::string headers, body;
+};
+
+struct Info
+{
+	unsigned long long size, usize;
+	bool range;
+};
+
+struct State_
+{
+	CURLM* multi = nullptr;
+	std::vector<std::unique_ptr<Job>> jobs;
+	std::map<std::string, int> hostCache;    // start(): host -> State
+	std::map<std::string, Info> sizeCache;   // startSize(): url -> datos
+};
+
+inline State_& st()
+{
+	static State_ s;
+	return s;
 }
 
-// Averigua en segundo plano cuanto pesa el archivo remoto (para mostrar el tamano
-// aproximado del zip de actualizacion). Primero pide 1 byte por rango; si el servidor
-// no lo admite, intenta una consulta normal de cabeceras. state = Yes si se supo el
-// tamano (en `size`), No si no se pudo.
-inline std::shared_ptr<Shared> startSize(const std::string& url)
+inline size_t onHeader(char* p, size_t sz, size_t n, void* ud)
 {
-	auto sh = std::make_shared<Shared>();
-#if HBS_RANGE_PROBE
-	if (url.empty())
+	static_cast<Job*>(ud)->headers.append(p, sz * n);
+	return sz * n;
+}
+
+inline size_t onBody(char* p, size_t sz, size_t n, void* ud)
+{
+	Job* j = static_cast<Job*>(ud);
+	if (j->phase == PROBE || j->phase == HEAD)
+		return sz * n; // el cuerpo no importa
+	if (j->body.size() + sz * n > kTailBytes + 4096)
+		return 0; // mas de lo pedido: se corta
+	j->body.append(p, sz * n);
+	return sz * n;
+}
+
+// "bytes 0-0/12345" en las cabeceras -> 12345 (0 si no esta)
+inline unsigned long long contentRangeTotal(const std::string& headers)
+{
+	size_t pos = 0;
+	while (pos < headers.size())
 	{
-		sh->state = No;
-		return sh;
-	}
-	struct Info { unsigned long long size, usize; bool range; };
-	static std::map<std::string, Info> sizeCache;
-	{
-		std::lock_guard<std::mutex> lk(cacheMutex());
-		auto it = sizeCache.find(url);
-		if (it != sizeCache.end())
+		size_t e = headers.find('\n', pos);
+		if (e == std::string::npos)
+			e = headers.size();
+		if (e - pos > 14 && strncasecmp(headers.c_str() + pos, "content-range:", 14) == 0)
 		{
-			sh->size = it->second.size;
-			sh->usize = it->second.usize;
-			sh->range = it->second.range;
-			sh->state = it->second.size > 0 ? Yes : No;
-			return sh;
+			size_t slash = headers.find('/', pos + 14);
+			if (slash != std::string::npos && slash < e)
+				return strtoull(headers.c_str() + slash + 1, nullptr, 10);
 		}
+		pos = e + 1;
 	}
-	std::thread([sh, url]() {
-		std::string err;
-		nspinstall::HttpByteSource src(url, 1);
-		bool ok = src.OpenByRangeProbe(err);
-		if (ok)
+	return 0;
+}
+
+inline bool begin(Job& j, Phase ph, const char* range)
+{
+	if (j.easy)
+	{
+		curl_multi_remove_handle(st().multi, j.easy);
+		curl_easy_cleanup(j.easy);
+	}
+	j.phase = ph;
+	j.headers.clear();
+	j.body.clear();
+	j.easy = curl_easy_init();
+	if (!j.easy)
+		return false;
+	setPlatformCurlFlags(j.easy);
+	curl_easy_setopt(j.easy, CURLOPT_URL, j.url.c_str());
+	curl_easy_setopt(j.easy, CURLOPT_NOSIGNAL, 1L);
+	curl_easy_setopt(j.easy, CURLOPT_HEADERFUNCTION, &onHeader);
+	curl_easy_setopt(j.easy, CURLOPT_HEADERDATA, &j);
+	curl_easy_setopt(j.easy, CURLOPT_WRITEFUNCTION, &onBody);
+	curl_easy_setopt(j.easy, CURLOPT_WRITEDATA, &j);
+	curl_easy_setopt(j.easy, CURLOPT_CONNECTTIMEOUT, 8L);
+	curl_easy_setopt(j.easy, CURLOPT_TIMEOUT, 20L);
+	if (ph == HEAD)
+		curl_easy_setopt(j.easy, CURLOPT_NOBODY, 1L);
+	else
+		curl_easy_setopt(j.easy, CURLOPT_RANGE, range);
+	curl_multi_add_handle(st().multi, j.easy);
+	return true;
+}
+
+inline void finish(Job& j, bool ok)
+{
+	Shared& sh = *j.sh;
+	if (j.wantSize)
+	{
+		if (ok && sh.size.load() > 0)
+			st().sizeCache[j.url] = Info{sh.size.load(), sh.usize.load(), sh.range.load()};
+		sh.state = (ok && sh.size.load() > 0) ? Yes : No;
+	}
+	else
+	{
+		const int res = ok ? Yes : No;
+		st().hostCache[j.key] = res;
+		sh.state = res;
+	}
+}
+
+// una peticion termino: se pasa a la fase siguiente o se da el resultado
+inline void advance(Job& j, CURLcode rc)
+{
+	long code = 0;
+	curl_off_t length = 0;
+	if (rc == CURLE_OK)
+	{
+		curl_easy_getinfo(j.easy, CURLINFO_RESPONSE_CODE, &code);
+		curl_easy_getinfo(j.easy, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &length);
+	}
+
+	if (j.phase == PROBE)
+	{
+		const unsigned long long total = (rc == CURLE_OK && code == 206) ? contentRangeTotal(j.headers) : 0;
+		if (total == 0)
 		{
-			// con rangos tambien se lee el indice del zip: da lo que ocupara ya extraido
+			// sin rangos. Para el tamano se intenta al menos una consulta de cabeceras
+			if (j.wantSize && begin(j, HEAD, nullptr))
+				return;
+			finish(j, false);
+			return;
+		}
+		j.total = total;
+		j.sh->size = total;
+		j.sh->range = true;
+		if (!j.wantSize)
+		{
+			finish(j, true);
+			return;
+		}
+		// con rangos: se pide la cola del zip para leer su indice y saber lo que ocupara extraido
+		const unsigned long long n = total < kTailBytes ? total : kTailBytes;
+		std::string r = std::to_string(total - n) + "-" + std::to_string(total - 1);
+		if (!begin(j, TAIL, r.c_str()))
+			finish(j, true); // al menos se sabe que admite rangos y cuanto pesa
+		return;
+	}
+
+	if (j.phase == TAIL)
+	{
+		if (rc == CURLE_OK && code == 206 && !j.body.empty())
+		{
+			BufferSource bs;
+			bs.base = j.total - j.body.size();
+			bs.buf = std::move(j.body);
 			zipdirect::Index idx;
-			if (zipdirect::readIndex(src, src.Size(), idx))
+			if (zipdirect::readIndex(bs, j.total, idx))
 			{
 				unsigned long long total = 0;
 				for (const auto& e : idx.entries)
 					if (!e.isDir())
 						total += e.usize;
-				sh->usize = total;
-				sh->range = true;
+				j.sh->usize = total;
 			}
 		}
-		if (!ok)
-		{
-			nspinstall::HttpByteSource src2(url, 1);
-			ok = src2.Open(err);
-			if (ok)
-				sh->size = (unsigned long long)src2.Size();
-		}
-		else
-			sh->size = (unsigned long long)src.Size();
-		const unsigned long long sz = sh->size.load();
-		if (sz > 0)
-		{
-			std::lock_guard<std::mutex> lk(cacheMutex());
-			sizeCache[url] = Info{sz, sh->usize.load(), sh->range.load()};
-		}
-		sh->state = sz > 0 ? Yes : No;
-	}).detach();
-#else
-	(void)url;
-	sh->state = No;
-#endif
+		finish(j, true);
+		return;
+	}
+
+	// HEAD: solo el tamano aproximado del archivo, sin rangos
+	if (rc == CURLE_OK && code == 200 && length > 0)
+	{
+		j.sh->size = (unsigned long long)length;
+		j.sh->range = false;
+		finish(j, true);
+	}
+	else
+		finish(j, false);
+}
+
+inline std::shared_ptr<Shared> launch(const std::string& url, bool wantSize, const std::string& key)
+{
+	auto sh = std::make_shared<Shared>();
+	if (url.empty())
+	{
+		sh->state = No;
+		return sh;
+	}
+	if (!st().multi)
+		st().multi = curl_multi_init();
+	if (!st().multi)
+	{
+		sh->state = No;
+		return sh;
+	}
+	auto j = std::make_unique<Job>();
+	j->sh = sh;
+	j->url = url;
+	j->key = key;
+	j->wantSize = wantSize;
+	if (!begin(*j, PROBE, "0-0"))
+	{
+		sh->state = No;
+		return sh;
+	}
+	st().jobs.push_back(std::move(j));
 	return sh;
 }
+
+} // namespace detail
+
+// Avanza las consultas pendientes (no bloquea). Llamar en cada cuadro de la pantalla.
+inline void tick()
+{
+	auto& s = detail::st();
+	if (s.jobs.empty() || !s.multi)
+		return;
+
+	int running = 0;
+	curl_multi_perform(s.multi, &running);
+
+	int left = 0;
+	while (CURLMsg* m = curl_multi_info_read(s.multi, &left))
+	{
+		if (m->msg != CURLMSG_DONE)
+			continue;
+		for (size_t i = 0; i < s.jobs.size(); i++)
+		{
+			detail::Job& j = *s.jobs[i];
+			if (j.easy != m->easy_handle)
+				continue;
+			const CURLcode rc = m->data.result;
+			const bool before = j.sh->state.load() == Unknown;
+			detail::advance(j, rc); // puede cambiar j.easy (siguiente fase)
+			if (before && j.sh->state.load() != Unknown)
+			{
+				// termino: se libera todo
+				if (j.easy)
+				{
+					curl_multi_remove_handle(s.multi, j.easy);
+					curl_easy_cleanup(j.easy);
+				}
+				s.jobs.erase(s.jobs.begin() + (long)i);
+			}
+			break;
+		}
+	}
+}
+
+// Empieza a averiguar si el servidor de `url` admite rangos (se recuerda por servidor).
+inline std::shared_ptr<Shared> start(const std::string& url)
+{
+	const std::string key = hostKey(url);
+	auto it = detail::st().hostCache.find(key);
+	if (it != detail::st().hostCache.end())
+	{
+		auto sh = std::make_shared<Shared>();
+		sh->state = it->second;
+		return sh;
+	}
+	return detail::launch(url, false, key);
+}
+
+// Averigua cuanto pesa el archivo remoto (tamano aproximado del zip de actualizacion) y, si el
+// servidor admite rangos, cuanto ocupara extraido. state = Yes si se supo el tamano.
+inline std::shared_ptr<Shared> startSize(const std::string& url)
+{
+	auto it = detail::st().sizeCache.find(url);
+	if (it != detail::st().sizeCache.end())
+	{
+		auto sh = std::make_shared<Shared>();
+		sh->size = it->second.size;
+		sh->usize = it->second.usize;
+		sh->range = it->second.range;
+		sh->state = it->second.size > 0 ? Yes : No;
+		return sh;
+	}
+	return detail::launch(url, true, std::string());
+}
+
+#else // sin modo directo en esta plataforma
+
+inline void tick() {}
+
+inline std::shared_ptr<Shared> start(const std::string&)
+{
+	auto sh = std::make_shared<Shared>();
+	sh->state = No;
+	return sh;
+}
+
+inline std::shared_ptr<Shared> startSize(const std::string&)
+{
+	auto sh = std::make_shared<Shared>();
+	sh->state = No;
+	return sh;
+}
+
+#endif
 
 } // namespace rangeprobe

@@ -1432,7 +1432,8 @@ void AppDetails::render(Element* parent)
 	if (this->parent == NULL)
 		this->parent = parent;
 
-	// termino la consulta de rangos del servidor: se rehace el panel de espacio
+	// avanzan las consultas de red de esta pantalla (sin hilos); si alguna termino se rehace el panel
+	rangeprobe::tick();
 	if ((rangeShared && rangeShared->state.load() != rangeShown) ||
 	    (updateShared && updateShared->state.load() != updateShown))
 		refreshDetails();
