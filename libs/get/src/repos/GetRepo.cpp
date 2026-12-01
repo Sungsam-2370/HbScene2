@@ -153,6 +153,40 @@ std::vector<std::unique_ptr<Package>> GetRepo::loadPackages()
 				package->addExtraZipUrl(cur[key.c_str()].GetString());
 		}
 
+		// "opciones": idiomas entre los que elegir al instalar. Cada opcion es un objeto
+		// {"nombre": "Español", "url": "http://.../es.zip"} o una pareja ["Español", "http://.../es.zip"].
+		// Opciones sin texto o sin url se ignoran.
+		package->options.clear();
+		if (cur.HasMember("opciones") && cur["opciones"].IsArray())
+		{
+			auto firstString = [](const Value& o, std::initializer_list<const char*> keys) -> std::string {
+				for (const char* k : keys)
+					if (o.HasMember(k) && o[k].IsString())
+						return o[k].GetString();
+				return std::string();
+			};
+			for (const auto& o : cur["opciones"].GetArray())
+			{
+				if (package->options.size() >= Package::MAX_OPTIONS)
+					break;
+				std::string label, optUrl;
+				if (o.IsObject())
+				{
+					label = firstString(o, {"nombre", "idioma", "name", "texto"});
+					optUrl = firstString(o, {"url", "zip_url", "zip"});
+				}
+				else if (o.IsArray() && o.Size() >= 2 && o[0].IsString() && o[1].IsString())
+				{
+					label = o[0].GetString();
+					optUrl = o[1].GetString();
+				}
+				if (!label.empty() && !optUrl.empty())
+					package->options.emplace_back(label, optUrl);
+				else
+					printf("--> Opcion de idioma invalida en [%s], se ignora\n", package->pkg_name.c_str());
+			}
+		}
+
 		// ruta del .nsp/.nsz/.xci a instalar automaticamente tras la
 		// extraccion; si no existe esta clave, install_nsps queda vacio
 		// y no se instala nada. Acepta un texto ("a.nsp") o una lista

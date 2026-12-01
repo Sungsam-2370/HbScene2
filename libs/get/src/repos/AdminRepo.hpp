@@ -30,6 +30,8 @@ public:
 	{
 	}
 
+	[[nodiscard]] bool isAdminList() const override { return true; }
+
 	std::vector<std::unique_ptr<Package>> loadPackages() override
 	{
 		// sin la llave en la SD ni siquiera se hace la consulta

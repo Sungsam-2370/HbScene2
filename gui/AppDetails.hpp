@@ -55,6 +55,8 @@ public:
 
 	void proceed();
 	void removePackage();
+	// "Elegir idioma" (componente instalado y al dia con "opciones"): instala solo el zip del idioma elegido
+	void chooseLanguage();
 	void back();
 	void launch();
 
@@ -76,13 +78,20 @@ private:
 	void layoutFooter();
 	bool forceUninstall = false;
 	bool hasRemoveBtn = false;
+	bool hasLangBtn = false;
+	bool languageOnly = false; // la operacion en curso es solo el cambio de idioma
+	int pendingOption = -1;    // idioma ya elegido para la proxima operacion (-1 = preguntar)
+	// muestra el menu "Elige tu idioma"; devuelve el indice de "opciones" o -1 si se cancela
+	int askLanguage();
 
 	Button* start = nullptr;
 	TextElement* errorText = nullptr;
 	Button download;
 	Button removeBtn; // "Borrar" cuando hay una actualizacion pendiente
 	Button cancel;
+	Button langBtn;   // "Elegir idioma" (solo instalado + al dia + con "opciones")
 	TextElement details;
+	TextElement langTag; // "Idioma a seleccionar" (verde), debajo de la licencia
 	TextElement sdFree;    // titulo: espacio libre en la SD (siempre blanco)
 	TextElement sdFreeVal; // cantidad (verde / rojo)
 	TextElement installedTag; // "Juego instalado" (verde) cuando ya esta instalado y al dia

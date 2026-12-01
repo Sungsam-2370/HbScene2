@@ -252,6 +252,19 @@ void AppDetails::updateSdPanel()
 	sdFreeVal.position(px, sdFree.y + sdFree.height + tight);
 }
 
+// Texto de los detalles hasta la linea de licencia (inclusive). Sirve para armar el texto y para
+// medir donde queda la linea verde "Idioma a seleccionar" (justo debajo de la licencia).
+static std::string detailsPrefix(Package* package)
+{
+	std::stringstream s;
+	s << package->getTitle() << "\n\n"
+	  << i18n("details.author") << " " << package->getAuthor() << "\n\n"
+	  << package->getShortDescription() << "\n"
+	  << i18n("details.version") << " " << package->getVersion() << "\n\n"
+	  << i18n("details.license") << " " << package->getLicense();
+	return s.str();
+}
+
 void AppDetails::refreshDetails()
 {
 	int mode = 0;
@@ -273,6 +286,19 @@ void AppDetails::refreshDetails()
 	}
 	details.setText(getPackageDetails(package, mode, bytes).c_str());
 	details.update();
+
+	// componentes con "opciones": linea verde justo debajo de la licencia
+	// (getPackageDetails deja una linea en blanco ahi para que quepa)
+	if (package->hasLanguageOptions())
+	{
+		TextElement measure(detailsPrefix(package), 20 / SCALER, &white, false, 300);
+		measure.update();
+		int mw = 0, mh = 0;
+		measure.getTextureSize(&mw, &mh);
+		langTag.setText("Idioma a seleccionar");
+		langTag.update();
+		langTag.position(details.x, details.y + mh);
+	}
 	updateSdPanel(); // reacomoda tambien el panel de espacio (depende del alto de los detalles)
 }
 
@@ -289,7 +315,9 @@ AppDetails::AppDetails(Package& package, AppList* appList, AppCard* appCard)
 #endif
 	, removeBtn(i18n("details.remove"), X_BUTTON, DETAILS_BTN_STYLE)
 	, cancel(i18n("details.cancel"), B_BUTTON, DETAILS_BTN_STYLE)
+	, langBtn("Elegir idioma", A_BUTTON, DETAILS_BTN_STYLE)
 	, details(getPackageDetails(&package).c_str(), 20 / SCALER, &white, false, 300)
+	, langTag(" ", 20 / SCALER, &sdGood, false, 300)
 	, sdFree(" ", 20 / SCALER, &white, false, 300)
 	, sdFreeVal(" ", 20 / SCALER, &white, false, 300)
 	, installedTag(" ", 20 / SCALER, &sdGood, false, 300)
@@ -432,6 +460,8 @@ AppDetails::AppDetails(Package& package, AppList* appList, AppCard* appCard)
 
 	details.position(SCREEN_WIDTH - 310, 50);
 	super::append(&details);
+	if (package.hasLanguageOptions())
+		super::append(&langTag);
 
 	// espacio libre en la SD y espacio recomendado, debajo de los detalles
 	{
@@ -471,6 +501,13 @@ AppDetails::AppDetails(Package& package, AppList* appList, AppCard* appCard)
 		super::append(&removeBtn);
 	}
 	super::append(&cancel);
+	// instalado y al dia + "opciones": boton para cambiar de idioma sin bajar todo otra vez
+	if (package.hasLanguageOptions() && package.getStatus() == INSTALLED)
+	{
+		hasLangBtn = true;
+		langBtn.action = std::bind(&AppDetails::chooseLanguage, this);
+		super::append(&langBtn);
+	}
 	layoutFooter();
 
 	downloadProgress.width = PANE_WIDTH;
@@ -662,11 +699,8 @@ std::string AppDetails::getPackageDetails(Package* package, int updateMode, uint
 
 	// lots of details that we know about the package
 	std::stringstream more_details;
-	more_details << package->getTitle() << "\n\n"
-				 << i18n("details.author") << " " << package->getAuthor() << "\n\n"
-				 << package->getShortDescription() << "\n"
-				 << i18n("details.version") << " " << package->getVersion() << "\n\n"
-				 << i18n("details.license") << " " << package->getLicense() << "\n\n"
+	more_details << detailsPrefix(package)
+				 << (package->hasLanguageOptions() ? "\n\n\n" : "\n\n") // con "opciones": una linea mas para "Idioma a seleccionar"
 				 // << i18n("details.downloads") << " " << i18n_number(package->getDownloadCount()) << "\n"
 				 << i18n("details.updated") << " " << i18n_date(package->getUpdatedAtTimestamp())<< "\n\n"	 
 				 << sizeLine << "\n\n";
@@ -713,7 +747,7 @@ void AppDetails::proceed()
 	// Si el paquete trae la linea "aviso" en repo.json, se muestra antes de
 	// descargar: A / touch en "Aceptar" confirma, B / touch en "Cancelar" cancela.
 	// (al desinstalar no hace falta)
-	if (!isUninstall() && !this->package->getNotice().empty())
+	if (!isUninstall() && !languageOnly && !this->package->getNotice().empty())
 	{
 		bool confirmed = ((MainDisplay*)RootDisplay::mainDisplay)->showFullscreenPrompt(
 			"Aviso", this->package->getNotice(), true);
@@ -721,10 +755,21 @@ void AppDetails::proceed()
 			return;
 	}
 
+	// Componente con "opciones" (idiomas): al descargar o actualizar se pregunta cual instalar.
+	// (con "Elegir idioma" el idioma ya viene elegido en pendingOption). B cancela todo.
+	int chosenOption = pendingOption;
+	pendingOption = -1;
+	if (!isUninstall() && chosenOption < 0 && this->package->hasLanguageOptions())
+	{
+		chosenOption = askLanguage();
+		if (chosenOption < 0)
+			return;
+	}
+
 	// Espacio en la SD antes de empezar (no aplica al desinstalar ni a una actualizacion
 	// incremental, cuyo tamano real no se conoce): si no alcanza ni para lo minimo se
 	// bloquea; si alcanza pero queda justo (menos del recomendado) se pide confirmacion.
-	if (!isUninstall() && !(package->getStatus() == UPDATE && package->canUseUpdateZip()))
+	if (!isUninstall() && !languageOnly && !(package->getStatus() == UPDATE && package->canUseUpdateZip()))
 	{
 		const SdSpace sd = computeSdSpace(get, *package, rangeShared ? rangeShared->state.load() : (int)rangeprobe::No);
 		if (sd.freeKnown && sd.needKnown)
@@ -799,6 +844,7 @@ void AppDetails::proceed()
 
 	bool wasUninstall = isUninstall();
 	bool succeeded = true;
+	std::string langNote; // resultado de la instalacion del idioma ("opciones"), se agrega al mensaje final
 
 	// copia del registro actual del paquete (manifest.install + info.json), para
 	// poder dejarlo EXACTAMENTE igual si el usuario cancela a mitad de camino
@@ -833,8 +879,9 @@ void AppDetails::proceed()
 		// (aunque el componente sea de instalacion directa): ni zip_url ni directa
 		const bool useDeltaUpdate = package->getStatus() == UPDATE && package->canUseUpdateZip();
 		const bool directOnly = package->isDirectOnly() && !useDeltaUpdate;
-		if (directOnly)
+		if (languageOnly || directOnly)
 		{
+			// (languageOnly: solo se instala el zip del idioma, mas abajo)
 			// instalacion directa sin zips: no hay nada que descargar/extraer
 			// a la SD, el NSP/NSZ se instala mientras se baja (mas abajo)
 			package->runtime_used_delta = false;
@@ -854,7 +901,7 @@ void AppDetails::proceed()
 #endif
 
 		// save the icon to the SD card, for offline use
-		if (appCard != NULL && !directOnly && !libget_cancelled()) {
+		if (appCard != NULL && !directOnly && !languageOnly && !libget_cancelled()) {
 			// IMPORTANTE: el caché LOCAL del icono se guarda como PNG
 			// (saveTo, ya probado/confiable) aunque el servidor lo tenga
 			// en JPG y la descarga/visualizacion en red siga usando JPG.
@@ -875,7 +922,7 @@ void AppDetails::proceed()
 		// trae la clave "instalacion" en su repo.json.
 		// "instalacion" puede ser un archivo o una lista: se instalan en orden
 		std::vector<std::string> nspList;
-		if (succeeded)
+		if (succeeded && !languageOnly)
 			nspList = package->getInstallList();
 		if (!nspList.empty() && package->runtime_used_delta)
 		{
@@ -1009,7 +1056,7 @@ void AppDetails::proceed()
 		// --- Paso 3b: instalacion directa (repo.json: "instalacion_directa") ---
 		// El .nsp/.nsz se lee de internet con HTTP Range y se instala mientras
 		// se descarga; nunca se escribe en la SD (sin limite de 4 GB de FAT32).
-		if (succeeded && !package->getDirectInstallUrl().empty() && !(useDeltaUpdate && package->runtime_used_delta))
+		if (succeeded && !languageOnly && !package->getDirectInstallUrl().empty() && !(useDeltaUpdate && package->runtime_used_delta))
 		{
 			downloadStatus.setText("Instalando (directo)...");
 			downloadStatus.update();
@@ -1067,6 +1114,47 @@ void AppDetails::proceed()
 			succeeded = false;
 		}
 #endif
+
+		// --- Paso 3c: idioma elegido (repo.json: "opciones") ---
+		// Va al final: primero el zip normal, luego la actualizacion (si hay) y solo si lo instalado
+		// ya es la ultima version del repositorio (info.json == repo) se instala el zip del idioma.
+		if (succeeded && chosenOption >= 0 && !libget_cancelled())
+		{
+			const auto opt = package->getOptions()[(size_t)chosenOption]; // (texto, url)
+			package->updateStatus(get->mPkg_path);                         // lee el info.json recien instalado
+			if (package->getStatus() == INSTALLED)
+			{
+				downloadStatus.setText("Instalando idioma...");
+				downloadStatus.update();
+				downloadPercent.setText("0%");
+				downloadPercent.update();
+				downloadPercent.constrain(ALIGN_CENTER_HORIZONTAL, 0);
+				downloadProgress.percent = 0;
+				RootDisplay::mainDisplay->render(NULL);
+
+				// Get::install apaga el callback de progreso al terminar: se vuelve a conectar
+				networking_callback = AppDetails::updateCurrentlyDisplayedPopup;
+
+				const bool okLang = get->installOption(*package, opt.second) != 0;
+				if (okLang)
+					langNote = "Idioma instalado: " + opt.first;
+				else if (libget_cancelled())
+					langNote = "Se cancelo la instalacion del idioma (" + opt.first + ").";
+				else
+					langNote = "No se pudo instalar el idioma (" + opt.first + ").";
+
+				// con "Elegir idioma" el idioma ES la operacion; con una instalacion/actualizacion el
+				// componente ya quedo bien y solo se avisa del idioma
+				if (languageOnly)
+					succeeded = okLang;
+			}
+			else
+			{
+				langNote = "El idioma NO se instalo: el componente no quedo en la ultima version del repositorio.";
+				if (languageOnly)
+					succeeded = false;
+			}
+		}
 	}
 
 	// --- Cancelado por el usuario (B 5 s) ---
@@ -1149,7 +1237,11 @@ void AppDetails::proceed()
 		}
 		else if (succeeded)
 		{
-			if (package->isDirectOnly())
+			if (languageOnly)
+			{
+				message = "Descarga e instalacion del idioma completadas con exito.";
+			}
+			else if (package->isDirectOnly())
 			{
 				message = "Descarga e instalacion completadas con exito.";
 			}
@@ -1175,6 +1267,9 @@ void AppDetails::proceed()
 			if (!package->runtime_install_status.empty())
 				message += "\n\n" + package->runtime_install_status;
 
+			if (!langNote.empty())
+				message += "\n\n" + langNote;
+
 			if (!package->getInstallMessage().empty())
 				message += "\n\n" + package->getInstallMessage();
 		}
@@ -1183,6 +1278,8 @@ void AppDetails::proceed()
 			message = "No se pudo completar la instalacion de este paquete.";
 			if (!package->runtime_install_status.empty())
 				message += "\n\n" + package->runtime_install_status;
+			if (!langNote.empty())
+				message += "\n\n" + langNote;
 		}
 
 		((MainDisplay*)RootDisplay::mainDisplay)->showFullscreenPrompt(title, message, false);
@@ -1199,6 +1296,33 @@ void AppDetails::proceed()
     this->appList->update();
 }
 
+// Menu "Elige tu idioma" con los textos de "opciones". Devuelve el indice elegido o -1 si se cancela.
+int AppDetails::askLanguage()
+{
+	std::vector<std::string> labels;
+	for (const auto& o : package->getOptions())
+		labels.push_back(o.first);
+	return ((MainDisplay*)RootDisplay::mainDisplay)->showChoicePrompt("Elige tu idioma", labels);
+}
+
+// Boton "Elegir idioma": componente instalado y al dia. Solo se baja e instala el zip del idioma
+// (no se descarga el zip base ni la actualizacion).
+void AppDetails::chooseLanguage()
+{
+	if (this->operating) return;
+	if (!package->hasLanguageOptions() || package->getStatus() != INSTALLED) return;
+
+	const int idx = askLanguage();
+	if (idx < 0)
+		return;
+
+	this->pendingOption = idx;
+	this->languageOnly = true;
+	this->proceed();
+	this->languageOnly = false;
+	this->pendingOption = -1;
+}
+
 // Borrar: quita el componente aunque tenga una actualizacion pendiente
 // (mismo proceso que el boton de borrar de un componente al dia)
 void AppDetails::removePackage()
@@ -1211,7 +1335,7 @@ void AppDetails::removePackage()
 
 bool AppDetails::isUninstall() const
 {
-	return forceUninstall || package->getStatus() == INSTALLED;
+	return !languageOnly && (forceUninstall || package->getStatus() == INSTALLED);
 }
 
 // Barra inferior: mismos colores/alto que la de la lista; los botones van planos
@@ -1228,6 +1352,8 @@ void AppDetails::layoutFooter()
 	cancel.setFlat(true, light, textColor);
 	if (start)
 		start->setFlat(true, light, textColor);
+	if (hasLangBtn)
+		langBtn.setFlat(true, light, textColor);
 
 	const int footerY = SCREEN_HEIGHT - (SIDEBAR_FOOTER_HEIGHT - SIDEBAR_FOOTER_LINE) / 2 - cancel.height / 2;
 	const int gap = 24 / SCALER;
@@ -1245,6 +1371,8 @@ void AppDetails::layoutFooter()
 		right.push_back(&download);
 		if (start)
 			right.push_back(start);
+		if (hasLangBtn)
+			right.push_back(&langBtn); // en el extremo derecho
 	}
 	else
 	{

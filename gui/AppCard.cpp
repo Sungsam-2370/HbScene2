@@ -66,6 +66,7 @@ AppCard::AppCard(Package& package, AppList* list)
 	, appname(package.getTitle().c_str(), TEXT_SIZE + 3, &HBAS::ThemeManager::textCard)
 	//, author(package.getAuthor().c_str(), TEXT_SIZE, &HBAS::ThemeManager::textSecondary)
 	, statusicon((RAMFS "res/" + std::string(package.statusString()) + ".png").c_str())
+	, adminText("ADMIN", TEXT_SIZE - 2)
 {
 	// fixed width+height of one app card
 	this->width = 256;  // + 9px margins
@@ -112,6 +113,19 @@ AppCard::AppCard(Package& package, AppList* list)
 	super::append(&appname);
 	super::append(&author);
 	super::append(&statusicon);
+
+	// etiqueta ADMIN sobre la esquina superior derecha de la imagen previa; se agrega
+	// al final para dibujarse encima del icono
+	if (package.fromAdmin)
+	{
+		showAdminBadge = true;
+		adminBadge.hasBackground = true;
+		adminBadge.backgroundColor = fromRGB(0xC6, 0x28, 0x28);
+		adminBadge.cornerRadius = 6;
+		adminText.setColor((CST_Color){ 0xFF, 0xFF, 0xFF });
+		super::append(&adminBadge);
+		super::append(&adminText);
+	}
 }
 
 void AppCard::update()
@@ -135,6 +149,17 @@ void AppCard::update()
 	version.position(spacer - w, icon.height + 25);
 
 	statusicon.position(4, icon.height + 10);
+
+	if (showAdminBadge)
+	{
+		int tw, th;
+		adminText.getTextureSize(&tw, &th);
+		adminBadge.width = tw + 14;
+		adminBadge.height = th + 6;
+		const int margin = 6;
+		adminBadge.position(icon.width - adminBadge.width - margin, margin);
+		adminText.position(adminBadge.x + 7, adminBadge.y + 3);
+	}
 }
 
 // Trigger the icon download (if the icon wasn't already cached)

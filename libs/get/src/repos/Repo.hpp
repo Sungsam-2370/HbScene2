@@ -31,6 +31,9 @@ public:
 
 	void setEnabled(bool enabled);
 
+	// true solo para la lista de administrador (AdminRepo)
+	[[nodiscard]] virtual bool isAdminList() const { return false; }
+
 protected:
 
 	std::string name;

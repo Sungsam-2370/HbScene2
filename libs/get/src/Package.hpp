@@ -70,10 +70,16 @@ public:
 
 	// limite de zips por componente (zip_url, zip_url_2 ... zip_url_10)
 	static constexpr int MAX_ZIPS = 10;
+	// "numero de zip" reservado para el zip del idioma elegido ("opciones")
+	static constexpr int OPTION_ZIP_INDEX = MAX_ZIPS + 1;
+	// maximo de idiomas en "opciones"
+	static constexpr size_t MAX_OPTIONS = 8;
 	// URL del zip numero n (1..MAX_ZIPS); vacio si no existe
 	[[nodiscard]] const std::string& getExtraZipUrl(int n) const
 	{
 		static const std::string empty;
+		// zip del idioma elegido ("opciones"): usa el mismo camino que los zips extra
+		if (n == OPTION_ZIP_INDEX) return runtime_option_url;
 		if (n < 2 || n > MAX_ZIPS) return empty;
 		const size_t i = static_cast<size_t>(n - 2);
 		return i < extraZipUrls.size() ? extraZipUrls[i] : empty;
@@ -290,6 +296,17 @@ public:
 
 
 	std::string url;
+
+	// true si el componente viene de admin.json (modo administrador); lo marca Get al cargar la lista
+	bool fromAdmin = false;
+
+	// "opciones" en repo.json: lista de (texto del menu, url del zip), p. ej. ("Español", ".../es.zip").
+	// Si hay al menos una, el usuario elige el idioma a instalar.
+	std::vector<std::pair<std::string, std::string>> options;
+	[[nodiscard]] bool hasLanguageOptions() const { return !options.empty(); }
+	[[nodiscard]] const std::vector<std::pair<std::string, std::string>>& getOptions() const { return options; }
+	// (en tiempo de ejecucion) url del zip de idioma que se esta instalando
+	std::string runtime_option_url;
 private:
 	// Package attributes
 	std::string pkg_name;

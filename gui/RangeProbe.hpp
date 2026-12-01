@@ -6,8 +6,9 @@
 // Sirve para que el detalle del componente muestre el espacio correcto ANTES de
 // instalar. La decision real se vuelve a tomar al instalar (Package::installDirect).
 //
-// El resultado se guarda por servidor (esquema + host), asi que solo la primera vez
-// que se abre un componente de un servidor se hace la consulta.
+// El resultado se guarda por URL del zip: un "Si" se recuerda toda la sesion; un "No" solo
+// unos segundos (un fallo puntual no debe marcar los demas componentes). "Recargar lista"
+// limpia todo con rangeprobe::clearCache().
 // Todo en este header (sin .cpp) para no tocar el Makefile.
 //
 // IMPORTANTE: todo corre en el hilo principal, SIN hilos propios: las consultas son
@@ -17,6 +18,7 @@
 // ---------------------------------------------------------------------------
 
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -103,7 +105,7 @@ struct State_
 {
 	CURLM* multi = nullptr;
 	std::vector<std::unique_ptr<Job>> jobs;
-	std::map<std::string, int> hostCache;    // start(): host -> State
+	std::map<std::string, std::pair<int, std::chrono::steady_clock::time_point>> probeCache; // start(): url del zip -> (State, cuando)
 	std::map<std::string, Info> sizeCache;   // startSize(): url -> datos
 };
 
@@ -192,7 +194,7 @@ inline void finish(Job& j, bool ok)
 	else
 	{
 		const int res = ok ? Yes : No;
-		st().hostCache[j.key] = res;
+		st().probeCache[j.key] = {res, std::chrono::steady_clock::now()};
 		sh.state = res;
 	}
 }
@@ -336,18 +338,32 @@ inline void tick()
 	}
 }
 
-// Empieza a averiguar si el servidor de `url` admite rangos (se recuerda por servidor).
+// Olvida lo averiguado (se llama al recargar la lista).
+inline void clearCache()
+{
+	auto& s = detail::st();
+	s.probeCache.clear();
+	s.sizeCache.clear();
+}
+
+// Empieza a averiguar si el servidor de `url` admite rangos (se recuerda por URL).
 inline std::shared_ptr<Shared> start(const std::string& url)
 {
-	const std::string key = hostKey(url);
-	auto it = detail::st().hostCache.find(key);
-	if (it != detail::st().hostCache.end())
+	auto& cache = detail::st().probeCache;
+	auto it = cache.find(url);
+	if (it != cache.end())
 	{
-		auto sh = std::make_shared<Shared>();
-		sh->state = it->second;
-		return sh;
+		const bool fresh = it->second.first == Yes ||
+		                   (std::chrono::steady_clock::now() - it->second.second) < std::chrono::seconds(60);
+		if (fresh)
+		{
+			auto sh = std::make_shared<Shared>();
+			sh->state = it->second.first;
+			return sh;
+		}
+		cache.erase(it); // un "No" viejo: se vuelve a consultar
 	}
-	return detail::launch(url, false, key);
+	return detail::launch(url, false, url);
 }
 
 // Averigua cuanto pesa el archivo remoto (tamano aproximado del zip de actualizacion) y, si el
@@ -370,6 +386,8 @@ inline std::shared_ptr<Shared> startSize(const std::string& url)
 #else // sin modo directo en esta plataforma
 
 inline void tick() {}
+
+inline void clearCache() {}
 
 inline std::shared_ptr<Shared> start(const std::string&)
 {

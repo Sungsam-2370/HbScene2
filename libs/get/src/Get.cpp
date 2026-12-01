@@ -244,6 +244,46 @@ int Get::install(Package& package, bool resume)
 	return true;
 }
 
+int Get::installOption(Package& package, const std::string& url, bool resume)
+{
+	NoSleepGuard noSleepGuard;
+
+	const int idx = Package::OPTION_ZIP_INDEX;
+	package.runtime_used_direct = false;
+	package.runtime_option_url = url;
+
+	auto finish = [&](bool ok) -> int {
+		// si el usuario cancela se borran los temporales; en todo caso se limpian los callbacks
+		if (libget_cancelled())
+			package.removeTempDownloads(mTmp_path);
+		package.runtime_option_url.clear();
+		networking_callback = nullptr;
+		networking_callback_data = nullptr;
+		return ok ? 1 : 0;
+	};
+
+	if (url.empty())
+		return finish(false);
+
+	printf("--> Installing language zip for [%s]: %s\n", package.getPackageName().c_str(), url.c_str());
+
+	// igual que los zips extra: primero el modo directo (si el servidor admite rangos), si no, descarga + extraccion
+	const int direct = package.installDirect(mPkg_path, idx, 1);
+	if (libget_cancelled() || direct == Package::DIRECT_STOP)
+		return finish(false);
+	if (direct == Package::DIRECT_DONE)
+		return finish(true);
+
+	if (!package.downloadExtraZip(mTmp_path, nullptr, resume, idx, 1) || libget_cancelled())
+	{
+		printf("--> Error retrieving language zip for [%s]\n", package.getPackageName().c_str());
+		return finish(false);
+	}
+
+	const bool ok = package.installExtraZip(mPkg_path, mTmp_path, idx, 1);
+	return finish(ok && !libget_cancelled());
+}
+
 int Get::remove(Package& package)
 {
 	package.remove(mPkg_path);
@@ -376,6 +416,7 @@ void Get::update()
 			for (auto& element : repo->loadPackages())
 			{
 				element->mRepo = repo;
+				element->fromAdmin = repo->isAdminList();
 				packages.push_back(std::move(element));
 			}
 		}
@@ -425,6 +466,7 @@ bool Get::reload(const std::function<void()>& beforeSwap)
 			for (auto& element : repo->loadPackages())
 			{
 				element->mRepo = repo;
+				element->fromAdmin = repo->isAdminList();
 				fresh.push_back(std::move(element));
 			}
 			if (!repo->isLoaded())

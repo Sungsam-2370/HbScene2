@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <sstream>
 #include <vector>
+#include <memory>
 #include <algorithm>
 #include <filesystem>
 #include <unordered_set>
@@ -24,6 +25,7 @@
 #include "ThemeManager.hpp"
 #include "ToolsScreen.hpp"
 #include "ClockSync.hpp"
+#include "RangeProbe.hpp"
 #include "main.hpp"
 // gAtmosphereValid definido en main.cpp, declarado en main.hpp
 
@@ -191,6 +193,7 @@ void MainDisplay::reloadList() {
 
 	// la lista actual solo se reemplaza si TODO llego bien; las tarjetas viejas se
 	// sueltan justo antes del cambio (apuntan a los paquetes anteriores)
+	rangeprobe::clearCache(); // que un resultado viejo de la consulta de rangos no sobreviva a la recarga
 	bool ok = get->reload([this]() { appList.clearCards(); });
 
 	networking_callback = nullptr;
@@ -411,6 +414,137 @@ static bool isVersionNewer(const std::string& remote, const std::string& local)
 	}
 
 	return false; // son iguales
+}
+
+int MainDisplay::showChoicePrompt(const std::string& title, const std::vector<std::string>& choices)
+{
+	const int n = (int)choices.size();
+	if (n <= 0)
+		return -1;
+
+	CST_Color white  = { 0xFF, 0xFF, 0xFF, 0xFF };
+	CST_Color accent = { 0xFF, 0xD5, 0x4F, 0xFF };
+
+	TextElement titleText(title, 36 / SCALER, &accent);
+	titleText.update();
+	int tw = 0, th = 0;
+	titleText.getTextureSize(&tw, &th);
+
+	Button cancelBtn("Cancelar", B_BUTTON, true, 22 / SCALER, 0);
+
+	const int pad  = 26 / SCALER;
+	const int gap  = 10 / SCALER;
+	const int rowH = 48 / SCALER;
+	const int rowW = 440 / SCALER;
+	const int boxW = rowW + pad * 2;
+	const int boxH = pad + th + gap * 2 + n * (rowH + gap) + cancelBtn.height + pad;
+	const int boxX = SCREEN_WIDTH / 2 - boxW / 2;
+	const int boxY = SCREEN_HEIGHT / 2 - boxH / 2;
+
+	// rectangulo semitransparente (se ve la pantalla de detalles detras)
+	Element box;
+	box.hasBackground = true;
+	box.backgroundColor = fromRGB(0x0B, 0x10, 0x1E);
+	box.backgroundOpacity = 0xD2;
+	box.cornerRadius = 16;
+	box.width = boxW;
+	box.height = boxH;
+	box.position(boxX, boxY);
+
+	titleText.position(boxX + boxW / 2 - tw / 2, boxY + pad);
+
+	int sel = 0;
+	int picked = -1;
+	bool cancelled = false;
+
+	std::vector<std::unique_ptr<Element>> rows;
+	std::vector<std::unique_ptr<TextElement>> labels;
+	for (int i = 0; i < n; i++)
+	{
+		auto row = std::make_unique<Element>();
+		row->width = rowW;
+		row->height = rowH;
+		row->hasBackground = true;
+		row->cornerRadius = 10;
+		row->touchable = true;
+		row->position(boxX + pad, boxY + pad + th + gap * 2 + i * (rowH + gap));
+		row->action = [&picked, i]() { picked = i; };
+
+		auto lbl = std::make_unique<TextElement>(choices[(size_t)i], 26 / SCALER, &white);
+		lbl->update();
+		int lw = 0, lh = 0;
+		lbl->getTextureSize(&lw, &lh);
+		lbl->position(row->x + (rowW - lw) / 2, row->y + (rowH - lh) / 2);
+
+		rows.push_back(std::move(row));
+		labels.push_back(std::move(lbl));
+	}
+
+	cancelBtn.position(boxX + boxW / 2 - cancelBtn.width / 2, boxY + boxH - pad - cancelBtn.height);
+	cancelBtn.action = [&cancelled]() { cancelled = true; };
+
+	auto renderFrame = [&]() {
+		// fila resaltada (la del cursor)
+		for (int i = 0; i < n; i++)
+		{
+			rows[(size_t)i]->backgroundColor = (i == sel) ? fromRGB(0x2F, 0x80, 0xED) : fromRGB(0xFF, 0xFF, 0xFF);
+			rows[(size_t)i]->backgroundOpacity = (i == sel) ? 0xFF : 0x26;
+		}
+
+		// igual que showFullscreenPrompt: con un subscreen activo (AppDetails) se dibuja ese y encima el menu
+		if (RootDisplay::subscreen)
+			RootDisplay::subscreen->render(RootDisplay::mainDisplay);
+		else
+			((Element*)RootDisplay::mainDisplay)->Element::render(NULL);
+
+		box.render(RootDisplay::mainDisplay);
+		titleText.render(RootDisplay::mainDisplay);
+		for (int i = 0; i < n; i++)
+		{
+			rows[(size_t)i]->render(RootDisplay::mainDisplay);
+			labels[(size_t)i]->render(RootDisplay::mainDisplay);
+		}
+		cancelBtn.render(RootDisplay::mainDisplay);
+		RootDisplay::mainDisplay->update();
+	};
+
+	// primer dibujo: fija las posiciones absolutas que usa el toque
+	renderFrame();
+
+	// descartar pulsaciones acumuladas (si no, la A que abrio el menu podria elegir una opcion)
+	{
+		InputEvents flush;
+		while (flush.update()) { /* descartar */ }
+	}
+
+	while (picked < 0 && !cancelled)
+	{
+		InputEvents* events = new InputEvents();
+		while (events->update())
+		{
+			if (events->pressed(UP_BUTTON))
+				sel = (sel + n - 1) % n;
+			else if (events->pressed(DOWN_BUTTON))
+				sel = (sel + 1) % n;
+			else if (events->pressed(A_BUTTON))
+				picked = sel;
+			else if (events->pressed(B_BUTTON))
+				cancelled = true;
+
+			for (auto& r : rows)
+				r->process(events);
+			cancelBtn.process(events);
+
+			if (picked >= 0 || cancelled)
+				break;
+		}
+
+		renderFrame();
+		delete events;
+		CST_Delay(16);
+	}
+
+	return cancelled ? -1 : picked;
 }
 
 bool MainDisplay::showFullscreenPrompt(const std::string& title, const std::string& message, bool withCancel)

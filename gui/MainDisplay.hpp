@@ -5,6 +5,8 @@
 #include "../libs/chesto/src/Button.hpp"
 #include "../libs/chesto/src/ProgressBar.hpp"
 #include <unordered_map>
+#include <vector>
+#include <string>
 
 #if defined(MUSIC)
 #include <SDL2/SDL_mixer.h>
@@ -67,6 +69,11 @@ public:
 	// - withCancel = false -> solo aviso informativo, [A]/[B] cierran y
 	//                         siempre devuelve true.
 	bool showFullscreenPrompt(const std::string& title, const std::string& message, bool withCancel);
+
+	// Menu de eleccion: rectangulo semitransparente al centro con el titulo y una fila por opcion.
+	// Arriba/abajo + A (o tocar una fila) elige; B o "Cancelar" cancela.
+	// Devuelve el indice elegido (0..n-1) o -1 si se cancelo.
+	int showChoicePrompt(const std::string& title, const std::vector<std::string>& choices);
 
 	// callback de progreso real para la descarga del .nro de auto-actualizacion
 	static int updateSelfUpdateProgress(void* clientp, double dlnow);

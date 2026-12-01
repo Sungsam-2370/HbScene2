@@ -47,6 +47,10 @@ private:
 	TextElement author;
 	// download status icon
 	ImageElement statusicon;
+	// etiqueta "ADMIN" (solo componentes que vienen de admin.json)
+	Element adminBadge;
+	TextElement adminText;
+	bool showAdminBadge = false;
 };
 
 #endif

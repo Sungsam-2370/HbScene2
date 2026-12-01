@@ -22,6 +22,9 @@ public:
 	);
 
 	int install(Package& pkg_name, bool resume = false); // download the given package name and manifest data
+	// descarga e instala SOLO el zip de un idioma (repo.json: "opciones"), sin tocar el zip base ni las
+	// actualizaciones. Quien lo llame debe comprobar antes que el componente esta al dia.
+	int installOption(Package& pkg_name, const std::string& url, bool resume = false);
 	int remove(Package& pkg_name);	// delete and remove all files for the given package name
 	int toggleRepo(Repo& repo);		// enable/disable the specified repo (and write changes)
 

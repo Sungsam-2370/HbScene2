@@ -1398,7 +1398,7 @@ void Package::removeTempDownloads(std::string_view tmp_path) const
 {
 	const std::string base = std::string(tmp_path) + this->pkg_name;
 	std::vector<std::string> files = { base + getUrlFileExt(), base + "_upd.zip" };
-	for (int i = 2; i <= MAX_ZIPS; i++)
+	for (int i = 2; i <= OPTION_ZIP_INDEX; i++) // incluye el zip de idioma (OPTION_ZIP_INDEX)
 		files.push_back(base + "_" + std::to_string(i) + ".zip");
 	for (const auto& f : files)
 	{
