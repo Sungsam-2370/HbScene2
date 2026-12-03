@@ -1186,6 +1186,10 @@ inline Result run(nspinstall::ByteSource& src, const Index& idx, const Plan& pla
 			break;
 
 		// Corte de red: se reanuda desde el inicio del archivo en curso.
+		// Si hubo avance (se terminaron archivos) el contador vuelve a 0: el limite es de
+		// cortes SEGUIDOS sin avanzar, no de cortes en toda la descarga.
+		if (at.next > startT)
+			attempt = 0;
 		if (++attempt > opt.maxRetries)
 			break;
 		std::printf("--> Zip directo: %s, reintento %d/%d desde el archivo %zu de %zu\n", at.why.c_str(), attempt,

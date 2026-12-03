@@ -179,9 +179,18 @@ int Get::install(Package& package, bool resume)
 		}
 
 		// install the package, (extracts manifest, etc)
-		package.install(mPkg_path, mTmp_path, 1, zipTotal);
+		const bool baseOk = package.install(mPkg_path, mTmp_path, 1, zipTotal);
 		if (wasCancelled())
 			return false;
+		if (!baseOk)
+		{
+			// antes el error se ignoraba y la tienda decia "instalado" con archivos faltantes
+			if (package.runtime_install_status.empty())
+				package.runtime_install_status = "La extraccion fallo: faltan archivos. Revisa el espacio y el estado de la SD e intenta de nuevo.";
+			networking_callback = nullptr;
+			networking_callback_data = nullptr;
+			return false;
+		}
 	}
 
 	// zips adicionales (2..zipTotal): se descargan e instalan en orden
@@ -202,9 +211,16 @@ int Get::install(Package& package, bool resume)
 			printf("--> Error retrieving zip %d for [%s]\n", n, package.getPackageName().c_str());
 		else
 		{
-			package.installExtraZip(mPkg_path, mTmp_path, n, zipTotal);
+			const bool extraOk = package.installExtraZip(mPkg_path, mTmp_path, n, zipTotal);
 			if (wasCancelled())
 				return false;
+			if (!extraOk)
+			{
+				package.runtime_install_status = "Fallo la extraccion del zip " + std::to_string(n) + ": faltan archivos.";
+				networking_callback = nullptr;
+				networking_callback_data = nullptr;
+				return false;
+			}
 		}
 	}
 

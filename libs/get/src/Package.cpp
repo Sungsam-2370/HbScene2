@@ -660,6 +660,8 @@ int Package::installDirect(const std::string& pkg_path, int zipIndex, int zipTot
 	zipdirect::Plan plan;
 	std::unordered_set<std::string> existing_package_paths;
 	std::unordered_set<std::string> incoming_package_paths;
+	size_t missingInZip = 0; // archivos del manifest que NO estan en el zip (se omitian sin avisar)
+	std::string missingSample;
 
 	if (isBase)
 	{
@@ -728,6 +730,8 @@ int Package::installDirect(const std::string& pkg_path, int zipIndex, int zipTot
 			if (ei < 0)
 			{
 				printf("--> ERROR: Could not find [%s] path in zip file\n", entry.zip_path.c_str());
+				if (++missingInZip <= 5)
+					missingSample += (missingSample.empty() ? "" : "\n") + entry.zip_path;
 				continue;
 			}
 			const zipdirect::Entry& en = idx.entries[(size_t)ei];
@@ -853,6 +857,35 @@ int Package::installDirect(const std::string& pkg_path, int zipIndex, int zipTot
 		return classic("fallo a mitad de la instalacion (" + why + "), se repite con la descarga normal");
 	}
 
+	// Verificacion: cada archivo del plan debe existir en la SD con el tamano correcto.
+	// (el contenido ya se verifico por CRC al escribirlo; esto detecta archivos que faltan)
+	{
+		size_t bad = 0;
+		std::string sample;
+		for (const auto& kv : plan.targets)
+		{
+			const std::uint64_t want = idx.entries[kv.first].usize;
+			for (const auto& dst : kv.second)
+			{
+				struct stat sb = {};
+				if (stat(dst.c_str(), &sb) != 0 || (std::uint64_t)sb.st_size != want)
+				{
+					printf("--> VERIFICACION: falta o tamano distinto: %s\n", dst.c_str());
+					if (++bad <= 5)
+						sample += (sample.empty() ? "" : "\n") + dst;
+				}
+			}
+		}
+		if (bad > 0)
+			return stop("La verificacion encontro " + std::to_string(bad) + " archivo(s) faltantes o incompletos en la SD, por ejemplo:\n" + sample);
+	}
+	if (missingInZip > 0)
+	{
+		printf("--> AVISO: %zu archivo(s) del manifest no estan en el zip\n", missingInZip);
+		this->runtime_install_status = "AVISO: " + std::to_string(missingInZip) +
+		                               " archivo(s) listados en manifest.install no existen en el zip y NO se instalaron, por ejemplo:\n" + missingSample;
+	}
+
 	// archivos que estaban en el manifest anterior y ya no estan en el nuevo
 	for (const auto& path : existing_package_paths)
 		if (incoming_package_paths.find(path) == incoming_package_paths.end())
@@ -901,8 +934,8 @@ bool Package::installExtraZip(const std::string& pkg_path, const std::string& tm
 	}
 
 	// extraer todo directo, sin manifest
-	if (HomebrewZip.ExtractAllWithProgress(ROOT_PATH) == -9)
-		return false; // cancelado por el usuario
+	if (HomebrewZip.ExtractAllWithProgress(ROOT_PATH) != 0)
+		return false; // cancelado por el usuario o fallo la extraccion de un archivo
 
 	printf("--> Zip %d installed for %s\n", zipIndex, this->pkg_name.c_str());
 	return true;

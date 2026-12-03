@@ -454,7 +454,13 @@ int UnZip::ExtractAllWithProgress(const std::string& dirToExtract)
 
 		if (!fileName.empty() && fileName.back() != '/')
 		{
-			if (Extract(fileName, fileInfo) == -9) return -9;
+			const int exr = Extract(fileName, fileInfo);
+			if (exr == -9) return -9;
+			if (exr < 0)
+			{
+				printf("--> ERROR: no se pudo extraer %s (codigo %d)\n", fileName.c_str(), exr);
+				return exr;
+			}
 
 			extractedBytes += fileInfo.uncompressed_size;
 

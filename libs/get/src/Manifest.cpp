@@ -45,6 +45,12 @@ Manifest::Manifest(std::string_view ManifestPath, std::string_view root_path)
 
 			while (std::getline(ManifestFile, CurrentLine))
 			{
+				// manifest con saltos de linea de Windows (CRLF): el '\r' quedaba pegado al nombre y el
+				// archivo "no existia" en el zip; y .at(0) de una linea vacia lanzaba una excepcion
+				while (!CurrentLine.empty() && (CurrentLine.back() == '\r' || CurrentLine.back() == '\n'))
+					CurrentLine.pop_back();
+				if (CurrentLine.size() < 3)
+					continue;
 				char ModeChar = CurrentLine.at(0);
 				enum ManifestOp mode;
 
