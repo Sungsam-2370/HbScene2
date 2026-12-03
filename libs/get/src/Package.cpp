@@ -447,6 +447,21 @@ bool Package::install(const std::string& pkg_path, const std::string& tmp_path, 
 			// track this specific file for later, when we remove files that we don't have entries for
 			incoming_package_paths.insert(ExtractPath);
 
+			// carpeta (vacia) listada en el manifest, p. ej. "U: switch/juego/cache/C/": solo se crea.
+			// Antes se ignoraba y el juego se encontraba sin las carpetas que esperaba.
+			if (!ExtractPath.empty() && ExtractPath.back() == '/' && entry.operation != MLOCAL && entry.operation != NOP)
+			{
+				std::string d = ExtractPath;
+				while (!d.empty() && d.back() == '/')
+					d.pop_back();
+				if (!d.empty())
+				{
+					g_libget_created.beforeDir(d);
+					CreateSubfolder(d);
+				}
+				continue;
+			}
+
 			// lookup this path from our map, to get its file info
 			auto mapResult = infoMap.find(Path);
 			if (mapResult == infoMap.end())
@@ -660,6 +675,7 @@ int Package::installDirect(const std::string& pkg_path, int zipIndex, int zipTot
 	zipdirect::Plan plan;
 	std::unordered_set<std::string> existing_package_paths;
 	std::unordered_set<std::string> incoming_package_paths;
+	std::vector<std::string> emptyDirs; // carpetas vacias listadas en el manifest (se crean aparte)
 	size_t missingInZip = 0; // archivos del manifest que NO estan en el zip (se omitian sin avisar)
 	std::string missingSample;
 
@@ -725,6 +741,14 @@ int Package::installDirect(const std::string& pkg_path, int zipIndex, int zipTot
 		for (const auto& entry : manifest.getEntries())
 		{
 			incoming_package_paths.insert(entry.path);
+
+			// carpeta vacia listada en el manifest ("U: ruta/carpeta/"): antes se saltaba sin crearla
+			if (!entry.path.empty() && entry.path.back() == '/' &&
+			    (entry.operation == MEXTRACT || entry.operation == MUPDATE || entry.operation == MGET))
+			{
+				emptyDirs.push_back(entry.path);
+				continue;
+			}
 
 			const long ei = idx.find(entry.zip_path);
 			if (ei < 0)
@@ -823,6 +847,16 @@ int Package::installDirect(const std::string& pkg_path, int zipIndex, int zipTot
 		g_libget_created.beforeDir(d);
 		CreateSubfolder(d);
 	};
+	for (std::string d : emptyDirs)
+	{
+		while (!d.empty() && d.back() == '/')
+			d.pop_back();
+		if (!d.empty())
+		{
+			g_libget_created.beforeDir(d);
+			CreateSubfolder(d);
+		}
+	}
 
 	zipdirect::Stats st;
 	std::string why;
