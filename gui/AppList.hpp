@@ -76,6 +76,9 @@ public:
 	int rowOf(int index) const;
 	int colOf(int index) const;
 
+	// cuantos aportes muestra la seccion "Novedades" (el subtitulo lo usa tambien)
+	static constexpr size_t NOVEDADES_COUNT = 20;
+
 	int sortMode = ALPHABETICAL; // orden inicial: alfabetico (con letras de grupo)
 	bool useBannerIcons = true;
 
@@ -106,6 +109,7 @@ private:
 	static std::string sortingDescriptions[TOTAL_SORTS];
 
 	TextElement sortBlurb;
+	TextElement novedadesBlurb; // "Ultimos N aportes" (solo en Novedades, en lugar del orden)
 	TextElement category;
 	Button quitBtn;
 	Button sortBtn;

@@ -72,6 +72,7 @@ AppList::AppList(Get* get, Sidebar* sidebar)
 	// se mueven cuando se scrollean las tarjetas.
 	category.isAbsolute = true;
 	sortBlurb.isAbsolute = true;
+	novedadesBlurb.isAbsolute = true;
 	quitBtn.isAbsolute = true;
 	sortBtn.isAbsolute = true;
 	keyboardBtn.isAbsolute = true;
@@ -128,6 +129,10 @@ AppList::AppList(Get* get, Sidebar* sidebar)
 	// category text
 	category.setSize(28);
 	category.setColorPtr(&HBAS::ThemeManager::textCard);
+
+	// subtitulo de Novedades: mismo tamano que el titulo
+	novedadesBlurb.setSize(28);
+	novedadesBlurb.setColorPtr(&HBAS::ThemeManager::textSecondary);
 
 	// sort mode text
 	sortBlurb.setSize(15);
@@ -618,7 +623,6 @@ void AppList::update()
 	// selected by update date (descending) and, as a tiebreaker, by the package's
 	// "title" (ascending, alphabetical). This selection is independent of
 	// whichever sortMode the user currently has active.
-	constexpr size_t NOVEDADES_COUNT = 20;
 	std::vector<Package> novedadesPackages;
 	if (curCategoryValue == "_novedades")
 	{
@@ -811,9 +815,19 @@ void AppList::update()
 		super::append(&category);
 
 		// add the search type next to the category in a gray font
-		sortBlurb.setText(i18n(sortingDescriptions[sortMode]).c_str());
-		sortBlurb.update();
-		super::append(&sortBlurb);
+		if (curCategoryValue == "_novedades")
+		{
+			// Novedades no usa el orden elegido: en su lugar se indica cuantos aportes muestra
+			novedadesBlurb.setText("\xC3\x9Altimos " + std::to_string(NOVEDADES_COUNT) + " aportes");
+			novedadesBlurb.update();
+			super::append(&novedadesBlurb);
+		}
+		else
+		{
+			sortBlurb.setText(i18n(sortingDescriptions[sortMode]).c_str());
+			sortBlurb.update();
+			super::append(&sortBlurb);
+		}
 	}
 
 	auto rootDisplay = RootDisplay::mainDisplay;
@@ -900,6 +914,7 @@ void AppList::positionChrome()
 	const int titleY = 40/SCALER;
 	category.position(titleX, titleY);
 	sortBlurb.position(category.x + category.width + 15/SCALER, category.y + 12/SCALER);
+	novedadesBlurb.position(category.x + category.width + 15/SCALER, category.y);
 
 #if defined(_3DS) || defined(_3DS_MOCK)
 	return; // 3DS no tiene sidebar ni franja inferior (quitBtn ya se posiciono aparte)
