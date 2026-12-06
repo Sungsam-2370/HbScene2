@@ -732,11 +732,6 @@ void AppList::update()
 	}
 	totalCount = appCards.size();
 
-	// las letras van despues de todas las tarjetas, asi los indices de las
-	// tarjetas (cursor/seleccion) no cambian
-	for (auto& header : letterHeaders)
-		super::append(&header);
-
 	// Limite inferior del scroll: la lista solo baja hasta que la ultima fila
 	// de tarjetas queda completa justo encima de la barra inferior (antes la
 	// barra tapaba parte de las ultimas y no habia tope). Si todo cabe en
@@ -834,6 +829,14 @@ void AppList::update()
 	// (el ancho del texto puede haber cambiado), se calculan sus posiciones
 	// definitivas: titulo arriba fijo, botones abajo en la franja compartida.
 	positionChrome();
+
+	// las letras de grupo se agregan AL FINAL (despues de las tarjetas y de todos
+	// los botones). Si fueran antes, los botones (por ejemplo "Ajustar orden")
+	// cambiarian de posicion en la lista de elementos mientras se procesa su
+	// propia pulsacion y el mismo evento los activaria dos veces, saltandose
+	// el orden alfabetico.
+	for (auto& header : letterHeaders)
+		super::append(&header);
 
 	needsUpdate = false;
 }
@@ -991,6 +994,13 @@ void AppList::reorient()
 
 void AppList::cycleSort()
 {
+	// evita que una misma pulsacion cambie el orden dos veces seguidas
+	static Uint32 lastCycleTicks = 0;
+	Uint32 now = SDL_GetTicks();
+	if (lastCycleTicks != 0 && now - lastCycleTicks < 200)
+		return;
+	lastCycleTicks = now;
+
 	reorient();
 	sortMode = (sortMode + 1) % TOTAL_SORTS;
 	// "por descargas" ya no se ofrece: el servidor no lleva ese conteo (todos los
