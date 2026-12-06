@@ -13,7 +13,9 @@ class AppList;
 class AppCard : public Element
 {
 public:
-	AppCard(Package& package, AppList* list = nullptr);
+	// cardScale: 1.0 = tamano normal; menor a 1 reduce tarjeta, icono y textos
+	// proporcionalmente (modo de 4 columnas)
+	AppCard(Package& package, AppList* list = nullptr, float cardScale = 1.0f);
 	~AppCard();
 	void update();
 	bool process(InputEvents* event);
@@ -37,6 +39,9 @@ public:
 private:
 	static CST_Color gray, black;
 
+	// factor de escala de la tarjeta (ver constructor)
+	float scale = 1.0f;
+
 	// version
 	TextElement version;
 	// status string
@@ -51,6 +56,10 @@ private:
 	Element adminBadge;
 	TextElement adminText;
 	bool showAdminBadge = false;
+	// etiqueta "Español" (cuando "license" menciona español)
+	Element spanishBadge;
+	TextElement spanishText;
+	bool showSpanishBadge = false;
 };
 
 #endif

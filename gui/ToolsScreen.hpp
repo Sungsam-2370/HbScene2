@@ -27,6 +27,7 @@ public:
 	void openThemes();
 	void openCredits();
 	void wipeIconCache();
+	void toggleColumns();
 
 private:
 	Get* get = NULL;
@@ -37,6 +38,7 @@ private:
 	Button themesBtn;
 	Button creditsBtn;
 	Button wipeCacheBtn;
+	Button columnsBtn;
 
 	// solo para navegar con el D-pad/cursor -- apuntan a los botones de
 	// arriba, no son dueños de la memoria (los botones son miembros, no

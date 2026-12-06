@@ -3,6 +3,7 @@
 #include "ThemeManager.hpp"
 #include "MainDisplay.hpp"
 #include <cctype>
+#include <vector>
 
 #if defined(WII) || defined(WII_MOCK)
 #define TEXT_SIZE 20
@@ -43,7 +44,71 @@ static std::string iconCachePathFor(AppList* list, Package& package)
 		+ "_" + sanitizeForFilename(package.getVersion()) + ".png";
 }
 
-AppCard::AppCard(Package& package, AppList* list)
+// escala un valor en pixeles/puntos (minimo 1)
+static int sc(int v, float scale)
+{
+	int r = (int)(v * scale + 0.5f);
+	return r < 1 ? 1 : r;
+}
+
+// true si el texto contiene la palabra "español" (sin importar mayusculas, y
+// tambien acepta "espanol" sin ene). Puede haber mas texto alrededor.
+static bool mentionsSpanish(const std::string& text)
+{
+	std::string t;
+	t.reserve(text.size());
+	for (size_t i = 0; i < text.size(); i++)
+	{
+		unsigned char c = text[i];
+		if (c == 0xC3 && i + 1 < text.size() && (unsigned char)text[i + 1] == 0x91)
+		{
+			// "Ñ" -> "ñ"
+			t += (char)0xC3;
+			t += (char)0xB1;
+			i++;
+		}
+		else
+			t += (char)tolower(c);
+	}
+	return t.find("espa\xC3\xB1ol") != std::string::npos
+		|| t.find("espanol") != std::string::npos;
+}
+
+// Recorta el texto (por el final, con "...") hasta que su ancho renderizado
+// quepa en maxWidth. Corta por caracteres UTF-8 completos, nunca a la mitad.
+static void fitTextToWidth(TextElement& el, int maxWidth)
+{
+	int w, h;
+	el.getTextureSize(&w, &h);
+	if (maxWidth <= 0 || w <= maxWidth)
+		return;
+
+	const std::string full = el.getText();
+
+	// posiciones donde empieza cada caracter UTF-8
+	std::vector<size_t> starts;
+	for (size_t i = 0; i < full.size(); i++)
+		if (((unsigned char)full[i] & 0xC0) != 0x80)
+			starts.push_back(i);
+
+	// estimacion inicial proporcional al ancho, luego ajuste fino
+	size_t n = starts.size() * maxWidth / w;
+	if (n >= starts.size())
+		n = starts.size() - 1;
+
+	for (;;)
+	{
+		std::string t = full.substr(0, n < starts.size() ? starts[n] : full.size()) + "...";
+		el.setText(t);
+		el.update();
+		el.getTextureSize(&w, &h);
+		if (w <= maxWidth || n == 0)
+			break;
+		n--;
+	}
+}
+
+AppCard::AppCard(Package& package, AppList* list, float cardScale)
 	: package(new Package(package))
 	, list(list)
 	, icon(package.getIconUrl().c_str(), [list, package] {
@@ -61,16 +126,18 @@ AppCard::AppCard(Package& package, AppList* list)
 
 		return new ImageElement(RAMFS "res/default.png");
 	}, !list, iconCachePathFor(list, package))
-	, version(("v" + package.getVersion()).c_str(), TEXT_SIZE, &HBAS::ThemeManager::textSecondary)
-	, status(package.statusStringDisplay(), TEXT_SIZE, &HBAS::ThemeManager::textSecondary)
-	, appname(package.getTitle().c_str(), TEXT_SIZE + 3, &HBAS::ThemeManager::textCard)
+	, version(("v" + package.getVersion()).c_str(), sc(TEXT_SIZE, cardScale), &HBAS::ThemeManager::textSecondary)
+	, status(package.statusStringDisplay(), sc(TEXT_SIZE, cardScale), &HBAS::ThemeManager::textSecondary)
+	, appname(package.getTitle().c_str(), sc(TEXT_SIZE + 3, cardScale), &HBAS::ThemeManager::textCard)
 	//, author(package.getAuthor().c_str(), TEXT_SIZE, &HBAS::ThemeManager::textSecondary)
 	, statusicon((RAMFS "res/" + std::string(package.statusString()) + ".png").c_str())
-	, adminText("ADMIN", TEXT_SIZE - 2)
+	, adminText("ADMIN", sc(TEXT_SIZE - 2, cardScale))
+	, spanishText("Espa\xC3\xB1ol", sc(TEXT_SIZE - 2, cardScale))
 {
 	// fixed width+height of one app card
-	this->width = 256;  // + 9px margins
-	this->height = ICON_SIZE + 45;
+	this->scale = cardScale;
+	this->width = sc(256, scale);  // + 9px margins
+	this->height = sc(ICON_SIZE, scale) + sc(45, scale);
 
 	this->touchable = true;
 
@@ -99,9 +166,13 @@ AppCard::AppCard(Package& package, AppList* list)
 	icon.resize(ICON_SIZE, ICON_SIZE);
   	this->width = 85;
 #else
-  	icon.resize(256, ICON_SIZE);
+  	icon.resize(this->width, sc(ICON_SIZE, scale));
 #endif
-	statusicon.resize(30 / SCALER, 30 / SCALER);
+	statusicon.resize(sc(30 / SCALER, scale), sc(30 / SCALER, scale));
+
+	// el nombre va alineado a la derecha: si es muy largo, se recorta el final
+	// para que nunca se salga de la tarjeta por la izquierda (ni pise el icono de estado)
+	fitTextToWidth(appname, (this->width - sc(11, scale)) - (sc(4, scale) + statusicon.width + sc(4, scale)));
 
 	super::append(&icon);
 
@@ -121,10 +192,23 @@ AppCard::AppCard(Package& package, AppList* list)
 		showAdminBadge = true;
 		adminBadge.hasBackground = true;
 		adminBadge.backgroundColor = fromRGB(0xC6, 0x28, 0x28);
-		adminBadge.cornerRadius = 6;
+		adminBadge.cornerRadius = sc(6, scale);
 		adminText.setColor((CST_Color){ 0xFF, 0xFF, 0xFF });
 		super::append(&adminBadge);
 		super::append(&adminText);
+	}
+
+	// etiqueta "Español" en la esquina inferior izquierda de la imagen, solo si
+	// el campo "license" del repo menciona la palabra
+	if (mentionsSpanish(package.getLicense()))
+	{
+		showSpanishBadge = true;
+		spanishBadge.hasBackground = true;
+		spanishBadge.backgroundColor = fromRGB(0x2E, 0x7D, 0x32);
+		spanishBadge.cornerRadius = sc(6, scale);
+		spanishText.setColor((CST_Color){ 0xFF, 0xFF, 0xFF });
+		super::append(&spanishBadge);
+		super::append(&spanishText);
 	}
 }
 
@@ -135,30 +219,41 @@ void AppCard::update()
 	// update the position of the elements
 
 	icon.position(0, 0);
-	status.position(40, icon.height + 25);
+	status.position(sc(40, scale), icon.height + sc(25, scale));
 
-  	int spacer = this->width - 11; // 245 on 720p
+  	int spacer = this->width - sc(11, scale); // 245 on 720p (a escala 1.0)
 
 	appname.getTextureSize(&w, &h);
-	appname.position(spacer - w, icon.height + 5);
+	appname.position(spacer - w, icon.height + sc(5, scale));
 
 	author.getTextureSize(&w, &h);
-	author.position(spacer - w, icon.height + 25);
+	author.position(spacer - w, icon.height + sc(25, scale));
 
 	version.getTextureSize(&w, &h);
-	version.position(spacer - w, icon.height + 25);
+	version.position(spacer - w, icon.height + sc(25, scale));
 
-	statusicon.position(4, icon.height + 10);
+	statusicon.position(sc(4, scale), icon.height + sc(10, scale));
 
 	if (showAdminBadge)
 	{
 		int tw, th;
 		adminText.getTextureSize(&tw, &th);
-		adminBadge.width = tw + 14;
-		adminBadge.height = th + 6;
-		const int margin = 6;
+		adminBadge.width = tw + sc(14, scale);
+		adminBadge.height = th + sc(6, scale);
+		const int margin = sc(6, scale);
 		adminBadge.position(icon.width - adminBadge.width - margin, margin);
-		adminText.position(adminBadge.x + 7, adminBadge.y + 3);
+		adminText.position(adminBadge.x + sc(7, scale), adminBadge.y + sc(3, scale));
+	}
+
+	if (showSpanishBadge)
+	{
+		int tw, th;
+		spanishText.getTextureSize(&tw, &th);
+		spanishBadge.width = tw + sc(14, scale);
+		spanishBadge.height = th + sc(6, scale);
+		const int margin = sc(6, scale);
+		spanishBadge.position(margin, icon.height - spanishBadge.height - margin);
+		spanishText.position(spanishBadge.x + sc(7, scale), spanishBadge.y + sc(3, scale));
 	}
 }
 

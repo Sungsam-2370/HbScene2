@@ -51,12 +51,20 @@ public:
 
 	bool touchMode = true;
 	bool needsUpdate = false;
+	// ultimo modo de columnas aplicado (para detectar el cambio desde Herramientas)
+	bool appliedFourCols = false;
 
 	// the total number of apps displayed in this list
 	int totalCount = 0;
 
 	// default number of items per row TODO: save this value as config
 	int R = 3;
+
+	// escala de las tarjetas (1.0 normal, menor en modo 4 columnas)
+	float cardScale = 1.0f;
+	// columnas por fila segun el menu lateral y el ajuste de 3/4 columnas
+	int computeColumns() const;
+	float computeCardScale() const;
 
 	int sortMode = RECENT;
 	bool useBannerIcons = true;

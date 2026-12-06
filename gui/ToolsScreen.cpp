@@ -7,12 +7,19 @@
 #include "AboutScreen.hpp"
 #include "MainDisplay.hpp"
 #include "ThemeManager.hpp"
+#include "GridSettings.hpp"
 
 #include "../libs/chesto/src/Texture.hpp"
 #include "../libs/chesto/src/RootDisplay.hpp"
 
 #define BTN_WIDTH  520
 #define BTN_HEIGHT_GAP 30
+
+static std::string columnsLabel()
+{
+	HBAS::GridSettings::load();
+	return HBAS::GridSettings::fourColumns ? "Columnas: 4" : "Columnas: 3";
+}
 
 ToolsScreen::ToolsScreen(Get* get)
 	: get(get)
@@ -21,7 +28,9 @@ ToolsScreen::ToolsScreen(Get* get)
 	, themesBtn("Temas", 0, false, 32, BTN_WIDTH)
 	, creditsBtn("Creditos", 0, false, 32, BTN_WIDTH)
 	, wipeCacheBtn("Limpieza de cache", 0, false, 32, BTN_WIDTH)
+	, columnsBtn(columnsLabel(), 0, false, 32, BTN_WIDTH)
 {
+
 	this->width = SCREEN_WIDTH;
 	this->height = SCREEN_HEIGHT;
 
@@ -51,6 +60,12 @@ ToolsScreen::ToolsScreen(Get* get)
 	wipeCacheBtn.action = std::bind(&ToolsScreen::wipeIconCache, this);
 	this->append(&wipeCacheBtn);
 	buttons.push_back(&wipeCacheBtn);
+	y += wipeCacheBtn.height + BTN_HEIGHT_GAP;
+
+	columnsBtn.position(startX, y);
+	columnsBtn.action = std::bind(&ToolsScreen::toggleColumns, this);
+	this->append(&columnsBtn);
+	buttons.push_back(&columnsBtn);
 }
 
 ToolsScreen::~ToolsScreen()
@@ -121,6 +136,13 @@ void ToolsScreen::openThemes()
 void ToolsScreen::openCredits()
 {
 	RootDisplay::switchSubscreen(new AboutScreen(this->get));
+}
+
+void ToolsScreen::toggleColumns()
+{
+	// la lista principal detecta el cambio y se reconstruye sola
+	HBAS::GridSettings::toggle();
+	columnsBtn.updateText(columnsLabel());
 }
 
 void ToolsScreen::wipeIconCache()

@@ -4,6 +4,7 @@
 #include "ThemeManager.hpp"
 #include "FooterStyle.hpp"
 #include "ToolsScreen.hpp"
+#include "GridSettings.hpp"
 #include "main.hpp"
 #include "SystemKeyboard.hpp"
 
@@ -51,6 +52,9 @@ AppList::AppList(Get* get, Sidebar* sidebar)
 #endif
 	, toolsBtn("Herramientas", R_BUTTON, false, FOOTER_BTN_TEXT_SIZE, 0, 1.8f)
 {
+	HBAS::GridSettings::load();
+	appliedFourCols = HBAS::GridSettings::fourColumns;
+
 	this->x = 400/SCALER - 260/SCALER * hideSidebar;
 	sidebar->width = this->x - 35/SCALER; // width of the sidebar is space between edge and applist
 
@@ -161,12 +165,18 @@ bool AppList::process(InputEvents* event)
 
 	// R is the number of cards per row, let's figure it out based on app card size
 	// and screen size
-	R = (SCREEN_WIDTH - 400) / 260 + hideSidebar;
+	// si se cambio 3/4 columnas desde Herramientas, reconstruir la lista
+	if (appliedFourCols != HBAS::GridSettings::fourColumns)
+	{
+		appliedFourCols = HBAS::GridSettings::fourColumns;
+		update();
+	}
+	R = computeColumns();
 
 	if (event->pressed(ZL_BUTTON) || event->pressed(L_BUTTON))
 	{
 		hideSidebar = !hideSidebar;
-		R = (SCREEN_WIDTH - 400) / 260 + hideSidebar;
+		R = computeColumns();
 		this->x = 400/SCALER - 260/SCALER * hideSidebar;
 		sidebar->width = this->x - 35/SCALER; // width of the sidebar is space between edge and applist
 
@@ -425,6 +435,34 @@ bool AppList::sortCompare(const Package& left, const Package& right)
 	return priorityLeft < priorityRight;
 }
 
+int AppList::computeColumns() const
+{
+	int cols = (SCREEN_WIDTH - 400) / 260 + hideSidebar;
+#if !defined(_3DS) && !defined(_3DS_MOCK) && !defined(WII) && !defined(WII_MOCK)
+	if (HBAS::GridSettings::fourColumns)
+		cols++; // 3 -> 4 (menu lateral abierto), 4 -> 5 (contraido)
+#endif
+	return cols;
+}
+
+// Escala para que las columnas extra quepan en el mismo espacio: se reparte el
+// ancho disponible (menos margen izquierdo y derecho) entre las columnas.
+float AppList::computeCardScale() const
+{
+#if !defined(_3DS) && !defined(_3DS_MOCK) && !defined(WII) && !defined(WII_MOCK)
+	if (!HBAS::GridSettings::fourColumns)
+		return 1.0f;
+
+	const int cols = computeColumns();
+	const int panelW = SCREEN_WIDTH - (400 / SCALER - 260 / SCALER * hideSidebar);
+	const float usable = panelW - 25 - 40 - cols * (9.0f / SCALER);
+	float s = usable / (cols * 256.0f);
+	return s > 1.0f ? 1.0f : s;
+#else
+	return 1.0f;
+#endif
+}
+
 void AppList::update()
 {
 	if (!get)
@@ -433,6 +471,10 @@ void AppList::update()
 #if defined(_3DS) || defined(_3DS_MOCK)
   R = 3;  // force 3 app cards at time
   this->x = 45; // no sidebar
+#endif
+#if !defined(_3DS) && !defined(_3DS_MOCK)
+	R = computeColumns();
+	cardScale = computeCardScale();
 #endif
 	// remove elements
 	super::removeAll();
@@ -519,7 +561,7 @@ void AppList::update()
 		}
 
 		// create and position the AppCard for the package
-		appCards.emplace_back(package, this);
+		appCards.emplace_back(package, this, cardScale);
 		AppCard& card = appCards.back();
 		card.index = appCards.size() - 1;
 		card.position(25 + (card.index % R) * (card.width + 9 / SCALER), 145 + (card.height + 15) * (card.index / R));
