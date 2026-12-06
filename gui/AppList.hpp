@@ -76,7 +76,7 @@ public:
 	int rowOf(int index) const;
 	int colOf(int index) const;
 
-	int sortMode = RECENT;
+	int sortMode = ALPHABETICAL; // orden inicial: alfabetico (con letras de grupo)
 	bool useBannerIcons = true;
 
 	void launchSettings(bool isCredits);

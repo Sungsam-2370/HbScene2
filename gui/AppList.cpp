@@ -25,11 +25,13 @@
 #endif
 
 std::string AppList::sortingDescriptions[TOTAL_SORTS] = {
-	"listing.sort.recent",
-	"listing.sort.downloads",
-	"listing.sort.alpha",
-	"listing.sort.size",
-	"listing.sort.random"
+	// textos fijos en espanol (antes venian de los archivos de idioma, que no
+	// siempre tenian bien estas claves y el orden alfabetico no se veia)
+	"Orden: recientes",
+	"Orden: descargas",
+	"Orden: alfabetico (A-Z)",
+	"Orden: tamano",
+	"Orden: aleatorio"
  };
 
 CST_Color AppList::red = { 0xff, 0, 0, 0xff };
@@ -616,7 +618,7 @@ void AppList::update()
 	// selected by update date (descending) and, as a tiebreaker, by the package's
 	// "title" (ascending, alphabetical). This selection is independent of
 	// whichever sortMode the user currently has active.
-	constexpr size_t NOVEDADES_COUNT = 9;
+	constexpr size_t NOVEDADES_COUNT = 20;
 	std::vector<Package> novedadesPackages;
 	if (curCategoryValue == "_novedades")
 	{
@@ -631,10 +633,10 @@ void AppList::update()
 			novedadesPackages.end()
 		);
 
-		std::sort(novedadesPackages.begin(), novedadesPackages.end(), [](const Package& left, const Package& right) {
-			if (left.getUpdatedAtTimestamp() != right.getUpdatedAtTimestamp())
-				return left.getUpdatedAtTimestamp() > right.getUpdatedAtTimestamp();
-			return left.getTitle() < right.getTitle(); // empate de fecha: por titulo (alfabetico)
+		// por fecha (mas reciente primero); en empate se conserva el orden del repo
+		// (stable_sort) para que Novedades nunca se vea ordenada alfabeticamente
+		std::stable_sort(novedadesPackages.begin(), novedadesPackages.end(), [](const Package& left, const Package& right) {
+			return left.getUpdatedAtTimestamp() > right.getUpdatedAtTimestamp();
 		});
 
 		if (novedadesPackages.size() > NOVEDADES_COUNT)

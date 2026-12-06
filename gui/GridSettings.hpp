@@ -8,9 +8,9 @@
 // archivo de texto simple junto a la configuracion de temas.
 namespace HBAS::GridSettings
 {
-	inline bool fourColumns = false;
+	inline bool fourColumns = true; // por defecto: 4 columnas
 	// agrupar por letra (A, B, C...) cuando el orden es alfabetico
-	inline bool groupByLetters = false;
+	inline bool groupByLetters = true; // por defecto: agrupar por letras
 	inline bool loaded = false;
 	inline const char* PATH = "./.grid_config";
 
