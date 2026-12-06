@@ -53,6 +53,7 @@ public:
 	bool needsUpdate = false;
 	// ultimo modo de columnas aplicado (para detectar el cambio desde Herramientas)
 	bool appliedFourCols = false;
+	bool appliedGroupByLetters = false;
 
 	// the total number of apps displayed in this list
 	int totalCount = 0;
@@ -65,6 +66,15 @@ public:
 	// columnas por fila segun el menu lateral y el ajuste de 3/4 columnas
 	int computeColumns() const;
 	float computeCardScale() const;
+	// x (relativa a la lista) de la primera columna; en modo 4/5 columnas se
+	// centra la cuadricula para que los margenes izquierdo y derecho sean iguales
+	int computeGridLeft() const;
+	int gridLeft = 25;
+
+	// fila y columna de una tarjeta (la cuadricula ya no es uniforme cuando hay
+	// letras de grupo entre las tarjetas)
+	int rowOf(int index) const;
+	int colOf(int index) const;
 
 	int sortMode = RECENT;
 	bool useBannerIcons = true;
@@ -122,4 +132,10 @@ private:
 
 	// list of visible app cards
 	std::list<AppCard> appCards;
+
+	// posicion en la cuadricula de cada tarjeta (mismo orden que appCards)
+	std::vector<int> cardRow, cardCol;
+
+	// letras grandes de cada grupo (modo "Agrupar por letras")
+	std::list<TextElement> letterHeaders;
 };

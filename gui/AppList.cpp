@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <cstdlib> // std::rand, std::srand
+#include <cctype>
 #include <ctime>   // std::time
 
 #if defined(SWITCH)
@@ -54,6 +55,7 @@ AppList::AppList(Get* get, Sidebar* sidebar)
 {
 	HBAS::GridSettings::load();
 	appliedFourCols = HBAS::GridSettings::fourColumns;
+	appliedGroupByLetters = HBAS::GridSettings::groupByLetters;
 
 	this->x = 400/SCALER - 260/SCALER * hideSidebar;
 	sidebar->width = this->x - 35/SCALER; // width of the sidebar is space between edge and applist
@@ -166,9 +168,11 @@ bool AppList::process(InputEvents* event)
 	// R is the number of cards per row, let's figure it out based on app card size
 	// and screen size
 	// si se cambio 3/4 columnas desde Herramientas, reconstruir la lista
-	if (appliedFourCols != HBAS::GridSettings::fourColumns)
+	if (appliedFourCols != HBAS::GridSettings::fourColumns
+		|| appliedGroupByLetters != HBAS::GridSettings::groupByLetters)
 	{
 		appliedFourCols = HBAS::GridSettings::fourColumns;
+		appliedGroupByLetters = HBAS::GridSettings::groupByLetters;
 		update();
 	}
 	R = computeColumns();
@@ -238,7 +242,7 @@ bool AppList::process(InputEvents* event)
 				this->elements[this->highlighted]->elasticCounter = NO_HIGHLIGHT;
 
 			// if we got a LEFT key while on the left most edge already, transfer to categories
-			if (this->highlighted % R == 0 && event->held(LEFT_BUTTON))
+			if (colOf(this->highlighted) == 0 && event->held(LEFT_BUTTON))
 			{
 				this->highlighted = -1;
 				this->sidebar->highlighted = this->sidebar->curCategory;
@@ -247,13 +251,36 @@ bool AppList::process(InputEvents* event)
 			}
 
 			// similarly, prevent a RIGHT from wrapping to the next line
-			if (this->highlighted % R == (R - 1) && event->held(RIGHT_BUTTON)) return false;
+			if (event->held(RIGHT_BUTTON)
+				&& (this->highlighted + 1 >= this->totalCount || rowOf(this->highlighted + 1) != rowOf(this->highlighted)))
+				return false;
 
 			// adjust the cursor by 1 for left or right
 			this->highlighted += -1 * (event->held(LEFT_BUTTON)) + (event->held(RIGHT_BUTTON));
 
-			// adjust it by R for up and down
-			this->highlighted += -1 * R * (event->held(UP_BUTTON)) + R * (event->held(DOWN_BUTTON));
+			// arriba/abajo: ir a la fila anterior/siguiente, a la tarjeta de la
+			// columna mas cercana (las filas pueden ser mas cortas por los grupos)
+			int vertical = (event->held(DOWN_BUTTON) ? 1 : 0) - (event->held(UP_BUTTON) ? 1 : 0);
+			if (vertical != 0)
+			{
+				if ((int)cardRow.size() == this->totalCount)
+				{
+					int targetRow = rowOf(this->highlighted) + vertical;
+					int col = colOf(this->highlighted);
+					int best = -1;
+					for (int i = 0; i < this->totalCount; i++)
+					{
+						if (cardRow[i] != targetRow)
+							continue;
+						if (best < 0 || std::abs(cardCol[i] - col) < std::abs(cardCol[best] - col))
+							best = i;
+					}
+					if (best >= 0)
+						this->highlighted = best;
+				}
+				else
+					this->highlighted += R * vertical;
+			}
 
 			// don't let the cursor go out of bounds
 			if (this->highlighted >= (int)this->elements.size()) this->highlighted = this->elements.size() - 1;
@@ -305,7 +332,7 @@ bool AppList::process(InputEvents* event)
 			event->wheelScroll = -1;
 
 		// if the card is this close to the top, just set it the list offset to 0 to scroll up to the top
-		else if (this->y != 0 && this->highlighted < R)
+		else if (this->y != 0 && rowOf(this->highlighted) == 0)
 			event->wheelScroll = 1;
 
 		if (this->elements[this->highlighted] && this->elements[this->highlighted]->elasticCounter == NO_HIGHLIGHT)
@@ -397,13 +424,65 @@ void AppList::render(Element* parent)
 #endif
 }
 
+// Titulo en minusculas y sin acentos (a-z), para ordenar y agrupar por letra
+// sin que "a" quede despues de "Z" ni "Árbol" lejos de "Arbol".
+static std::string foldTitle(const std::string& t)
+{
+	std::string out;
+	out.reserve(t.size());
+	for (size_t i = 0; i < t.size(); i++)
+	{
+		unsigned char c = t[i];
+		if (c == 0xC3 && i + 1 < t.size())
+		{
+			unsigned char d = t[i + 1];
+			char base = 0;
+			if ((d >= 0x80 && d <= 0x85) || (d >= 0xA0 && d <= 0xA5)) base = 'a';
+			else if (d == 0x87 || d == 0xA7) base = 'c';
+			else if ((d >= 0x88 && d <= 0x8B) || (d >= 0xA8 && d <= 0xAB)) base = 'e';
+			else if ((d >= 0x8C && d <= 0x8F) || (d >= 0xAC && d <= 0xAF)) base = 'i';
+			else if (d == 0x91 || d == 0xB1) base = 'n';
+			else if ((d >= 0x92 && d <= 0x96) || (d >= 0xB2 && d <= 0xB6)) base = 'o';
+			else if ((d >= 0x99 && d <= 0x9C) || (d >= 0xB9 && d <= 0xBC)) base = 'u';
+			if (base)
+			{
+				out += base;
+				i++;
+				continue;
+			}
+		}
+		out += (char)tolower(c);
+	}
+	return out;
+}
+
+// letra del grupo de un titulo: "A".."Z", o "#" si empieza con numero/simbolo
+static std::string groupLetterFor(const std::string& title)
+{
+	std::string f = foldTitle(title);
+	if (!f.empty() && f[0] >= 'a' && f[0] <= 'z')
+		return std::string(1, (char)(f[0] - 'a' + 'A'));
+	return "#";
+}
+
+// orden alfabetico: primero los que empiezan con numero/simbolo ("#"), luego A-Z
+static bool alphaLess(const std::string& a, const std::string& b)
+{
+	std::string fa = foldTitle(a), fb = foldTitle(b);
+	bool la = !fa.empty() && fa[0] >= 'a' && fa[0] <= 'z';
+	bool lb = !fb.empty() && fb[0] >= 'a' && fb[0] <= 'z';
+	if (la != lb)
+		return !la;
+	return fa < fb;
+}
+
 bool AppList::sortCompare(const Package& left, const Package& right)
 {
 	// handle the supported sorting modes
 	switch (sortMode)
 	{
 		case ALPHABETICAL:
-			return left.getTitle().compare(right.getTitle()) < 0;
+			return alphaLess(left.getTitle(), right.getTitle());
 		case POPULARITY:
 			return left.getDownloadCount() > right.getDownloadCount();
 		case SIZE:
@@ -435,6 +514,20 @@ bool AppList::sortCompare(const Package& left, const Package& right)
 	return priorityLeft < priorityRight;
 }
 
+int AppList::rowOf(int index) const
+{
+	if (index >= 0 && index < (int)cardRow.size())
+		return cardRow[index];
+	return R > 0 ? index / R : 0;
+}
+
+int AppList::colOf(int index) const
+{
+	if (index >= 0 && index < (int)cardCol.size())
+		return cardCol[index];
+	return R > 0 ? index % R : 0;
+}
+
 int AppList::computeColumns() const
 {
 	int cols = (SCREEN_WIDTH - 400) / 260 + hideSidebar;
@@ -455,12 +548,32 @@ float AppList::computeCardScale() const
 
 	const int cols = computeColumns();
 	const int panelW = SCREEN_WIDTH - (400 / SCALER - 260 / SCALER * hideSidebar);
-	const float usable = panelW - 25 - 40 - cols * (9.0f / SCALER);
+	// objetivo: tarjetas de 208 px; si no caben con un margen minimo de 8 px a
+	// cada lado, se achican lo justo para que quepan
+	const float usable = (panelW + 35) - 2 * 8 - (cols - 1) * (9.0f / SCALER);
 	float s = usable / (cols * 256.0f);
-	return s > 1.0f ? 1.0f : s;
+	return s > 208.0f / 256.0f ? 208.0f / 256.0f : s;
 #else
 	return 1.0f;
 #endif
+}
+
+int AppList::computeGridLeft() const
+{
+#if !defined(_3DS) && !defined(_3DS_MOCK) && !defined(WII) && !defined(WII_MOCK)
+	if (HBAS::GridSettings::fourColumns)
+	{
+		const int cols = computeColumns();
+		const int cardW = (int)(256 * computeCardScale() + 0.5f);
+		const int gap = 9 / SCALER;
+		const int content = cols * cardW + (cols - 1) * gap;
+		// el fondo de la lista empieza en (x - 35) y llega al borde de la pantalla
+		const int panelW = SCREEN_WIDTH - (400 / SCALER - 260 / SCALER * hideSidebar) + 35;
+		const int margin = (panelW - content) / 2;
+		return margin - 35;
+	}
+#endif
+	return 25;
 }
 
 void AppList::update()
@@ -475,6 +588,7 @@ void AppList::update()
 #if !defined(_3DS) && !defined(_3DS_MOCK)
 	R = computeColumns();
 	cardScale = computeCardScale();
+	gridLeft = computeGridLeft();
 #endif
 	// remove elements
 	super::removeAll();
@@ -530,6 +644,17 @@ void AppList::update()
 	// use the curated "Novedades" list when applicable, otherwise the regular (sorted) package list
 	auto& displayPackages = (curCategoryValue == "_novedades") ? novedadesPackages : packages;
 
+	// "Agrupar por letras": solo con orden alfabetico y fuera de "Novedades"
+	const bool grouping = HBAS::GridSettings::groupByLetters
+		&& sortMode == ALPHABETICAL
+		&& curCategoryValue != "_novedades";
+	const int LETTER_HEADER_H = 52; // alto reservado para la letra grande de cada grupo
+	cardRow.clear();
+	cardCol.clear();
+	letterHeaders.clear();
+	int layoutY = 145, layoutCol = 0, layoutRow = 0, lastCardH = 0;
+	std::string lastGroup;
+
 	// add AppCards for the packages belonging to the current category
 	for (auto &package : displayPackages)
 	{
@@ -564,7 +689,37 @@ void AppList::update()
 		appCards.emplace_back(package, this, cardScale);
 		AppCard& card = appCards.back();
 		card.index = appCards.size() - 1;
-		card.position(25 + (card.index % R) * (card.width + 9 / SCALER), 145 + (card.height + 15) * (card.index / R));
+
+		if (grouping)
+		{
+			std::string group = groupLetterFor(package.getTitle());
+			if (group != lastGroup)
+			{
+				// la fila anterior (si quedo a medias) se cierra y empieza la letra nueva
+				if (layoutCol != 0)
+				{
+					layoutCol = 0;
+					layoutRow++;
+					layoutY += lastCardH + 15;
+				}
+				letterHeaders.emplace_back(group, 44, &HBAS::ThemeManager::textPrimary);
+				letterHeaders.back().position(gridLeft + 2, layoutY - 8);
+				layoutY += LETTER_HEADER_H;
+				lastGroup = group;
+			}
+		}
+
+		card.position(gridLeft + layoutCol * (card.width + 9 / SCALER), layoutY);
+		cardRow.push_back(layoutRow);
+		cardCol.push_back(layoutCol);
+		lastCardH = card.height;
+		if (++layoutCol >= R)
+		{
+			layoutCol = 0;
+			layoutRow++;
+			layoutY += card.height + 15;
+		}
+
 		card.update();
 		super::append(&card);
 
@@ -574,6 +729,11 @@ void AppList::update()
 		card.preloadIfVisible();
 	}
 	totalCount = appCards.size();
+
+	// las letras van despues de todas las tarjetas, asi los indices de las
+	// tarjetas (cursor/seleccion) no cambian
+	for (auto& header : letterHeaders)
+		super::append(&header);
 
 	// Limite inferior del scroll: la lista solo baja hasta que la ultima fila
 	// de tarjetas queda completa justo encima de la barra inferior (antes la

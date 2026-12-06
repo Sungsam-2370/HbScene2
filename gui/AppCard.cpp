@@ -131,8 +131,8 @@ AppCard::AppCard(Package& package, AppList* list, float cardScale)
 	, appname(package.getTitle().c_str(), sc(TEXT_SIZE + 3, cardScale), &HBAS::ThemeManager::textCard)
 	//, author(package.getAuthor().c_str(), TEXT_SIZE, &HBAS::ThemeManager::textSecondary)
 	, statusicon((RAMFS "res/" + std::string(package.statusString()) + ".png").c_str())
-	, adminText("ADMIN", sc(TEXT_SIZE - 2, cardScale))
-	, spanishText("Espa\xC3\xB1ol", sc(TEXT_SIZE - 2, cardScale))
+	, adminText("ADMIN", (TEXT_SIZE - 1))
+	, spanishText("Espa\xC3\xB1ol", (TEXT_SIZE - 1))
 {
 	// fixed width+height of one app card
 	this->scale = cardScale;
@@ -192,7 +192,7 @@ AppCard::AppCard(Package& package, AppList* list, float cardScale)
 		showAdminBadge = true;
 		adminBadge.hasBackground = true;
 		adminBadge.backgroundColor = fromRGB(0xC6, 0x28, 0x28);
-		adminBadge.cornerRadius = sc(6, scale);
+		adminBadge.cornerRadius = 6;
 		adminText.setColor((CST_Color){ 0xFF, 0xFF, 0xFF });
 		super::append(&adminBadge);
 		super::append(&adminText);
@@ -205,7 +205,7 @@ AppCard::AppCard(Package& package, AppList* list, float cardScale)
 		showSpanishBadge = true;
 		spanishBadge.hasBackground = true;
 		spanishBadge.backgroundColor = fromRGB(0x2E, 0x7D, 0x32);
-		spanishBadge.cornerRadius = sc(6, scale);
+		spanishBadge.cornerRadius = 6;
 		spanishText.setColor((CST_Color){ 0xFF, 0xFF, 0xFF });
 		super::append(&spanishBadge);
 		super::append(&spanishText);
@@ -238,22 +238,22 @@ void AppCard::update()
 	{
 		int tw, th;
 		adminText.getTextureSize(&tw, &th);
-		adminBadge.width = tw + sc(14, scale);
-		adminBadge.height = th + sc(6, scale);
-		const int margin = sc(6, scale);
+		adminBadge.width = tw + 14;
+		adminBadge.height = th + 6;
+		const int margin = 6;
 		adminBadge.position(icon.width - adminBadge.width - margin, margin);
-		adminText.position(adminBadge.x + sc(7, scale), adminBadge.y + sc(3, scale));
+		adminText.position(adminBadge.x + 7, adminBadge.y + 3);
 	}
 
 	if (showSpanishBadge)
 	{
 		int tw, th;
 		spanishText.getTextureSize(&tw, &th);
-		spanishBadge.width = tw + sc(14, scale);
-		spanishBadge.height = th + sc(6, scale);
-		const int margin = sc(6, scale);
+		spanishBadge.width = tw + 14;
+		spanishBadge.height = th + 6;
+		const int margin = 6;
 		spanishBadge.position(margin, icon.height - spanishBadge.height - margin);
-		spanishText.position(spanishBadge.x + sc(7, scale), spanishBadge.y + sc(3, scale));
+		spanishText.position(spanishBadge.x + 7, spanishBadge.y + 3);
 	}
 }
 

@@ -28,6 +28,7 @@ public:
 	void openCredits();
 	void wipeIconCache();
 	void toggleColumns();
+	void toggleGroupByLetters();
 
 private:
 	Get* get = NULL;
@@ -39,6 +40,7 @@ private:
 	Button creditsBtn;
 	Button wipeCacheBtn;
 	Button columnsBtn;
+	Button groupBtn;
 
 	// solo para navegar con el D-pad/cursor -- apuntan a los botones de
 	// arriba, no son dueños de la memoria (los botones son miembros, no

@@ -21,6 +21,12 @@ static std::string columnsLabel()
 	return HBAS::GridSettings::fourColumns ? "Columnas: 4" : "Columnas: 3";
 }
 
+static std::string groupLabel()
+{
+	HBAS::GridSettings::load();
+	return HBAS::GridSettings::groupByLetters ? "Agrupar por letras: Si" : "Agrupar por letras: No";
+}
+
 ToolsScreen::ToolsScreen(Get* get)
 	: get(get)
 	, title("Herramientas", 32, &HBAS::ThemeManager::textPrimary)
@@ -29,6 +35,7 @@ ToolsScreen::ToolsScreen(Get* get)
 	, creditsBtn("Creditos", 0, false, 32, BTN_WIDTH)
 	, wipeCacheBtn("Limpieza de cache", 0, false, 32, BTN_WIDTH)
 	, columnsBtn(columnsLabel(), 0, false, 32, BTN_WIDTH)
+	, groupBtn(groupLabel(), 0, false, 32, BTN_WIDTH)
 {
 
 	this->width = SCREEN_WIDTH;
@@ -66,6 +73,12 @@ ToolsScreen::ToolsScreen(Get* get)
 	columnsBtn.action = std::bind(&ToolsScreen::toggleColumns, this);
 	this->append(&columnsBtn);
 	buttons.push_back(&columnsBtn);
+	y += columnsBtn.height + BTN_HEIGHT_GAP;
+
+	groupBtn.position(startX, y);
+	groupBtn.action = std::bind(&ToolsScreen::toggleGroupByLetters, this);
+	this->append(&groupBtn);
+	buttons.push_back(&groupBtn);
 }
 
 ToolsScreen::~ToolsScreen()
@@ -143,6 +156,13 @@ void ToolsScreen::toggleColumns()
 	// la lista principal detecta el cambio y se reconstruye sola
 	HBAS::GridSettings::toggle();
 	columnsBtn.updateText(columnsLabel());
+}
+
+void ToolsScreen::toggleGroupByLetters()
+{
+	// solo tiene efecto con el orden alfabetico (y no en Novedades)
+	HBAS::GridSettings::toggleGroupByLetters();
+	groupBtn.updateText(groupLabel());
 }
 
 void ToolsScreen::wipeIconCache()
