@@ -46,6 +46,8 @@ public:
 	int ExtractAllWithProgress(const std::string& dirToExtract);
 	int ExtractDir(const std::string& internalDir, const std::string& externalDir);
 	std::vector<std::string> PathDump();
+	// carpetas del zip (entradas que terminan en '/'), con la '/' final
+	std::vector<std::string> DirDump();
 	std::unordered_map<std::string, unz_file_pos> GetPathToFilePosMapping();
 
 private:

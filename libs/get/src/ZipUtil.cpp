@@ -512,6 +512,21 @@ std::vector<std::string> UnZip::PathDump()
 	return paths;
 }
 
+std::vector<std::string> UnZip::DirDump()
+{
+	std::vector<std::string> dirs;
+	int code = unzGoToFirstFile(fileToUnzip);
+	while (code == UNZ_OK)
+	{
+		unz_file_info_s fileInfo = GetFileInfo();
+		std::string fileName = GetFullFileName(fileInfo);
+		if (!fileName.empty() && fileName.back() == '/')
+			dirs.push_back(fileName);
+		code = unzGoToNextFile(fileToUnzip);
+	}
+	return dirs;
+}
+
 std::unordered_map<std::string, unz_file_pos> UnZip::GetPathToFilePosMapping()
 {
 	int i = 0;

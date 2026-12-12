@@ -30,6 +30,96 @@
 #include "tinyxml.h"
 #endif
 
+// ---------------------------------------------------------------------------
+// Manifest "automatico": cuando el zip 1 no trae manifest.install el programa genera uno
+// (todo "U:") y lo marca con esta primera linea. Solo en ese caso los zips adicionales
+// (zip_url_2...) agregan sus archivos al mismo manifest, para que se borren al desinstalar.
+// Un manifest.install escrito por el autor del zip NUNCA se modifica.
+// El marcador empieza con '#': el lector de manifest lo ignora como cualquier linea que no es una operacion.
+// ---------------------------------------------------------------------------
+static const char* const kAutoManifestMarker = "# manifest-automatico";
+
+// true solo si el archivo existe y su primera linea es el marcador; devuelve todas sus lineas
+static bool readAutoManifest(const std::string& path, std::vector<std::string>& lines)
+{
+	std::ifstream f(path);
+	if (!f.good())
+		return false;
+	std::string line;
+	bool first = true;
+	while (std::getline(f, line))
+	{
+		while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
+			line.pop_back();
+		if (first && line != kAutoManifestMarker)
+			return false;
+		first = false;
+		lines.push_back(line);
+	}
+	return !first;
+}
+
+static bool isAutoManifest(const std::string& path)
+{
+	std::vector<std::string> lines;
+	return readAutoManifest(path, lines);
+}
+
+// arma el contenido nuevo del manifest automatico con "U: <nombre>" por cada archivo que
+// aun no este. Devuelve false si no hay nada que escribir (manifest ajeno, inexistente o sin cambios)
+static bool autoManifestAppend(const std::string& path, const std::vector<std::string>& names, std::string& out)
+{
+	std::vector<std::string> lines;
+	if (!readAutoManifest(path, lines))
+		return false;
+	std::unordered_set<std::string> have(lines.begin(), lines.end());
+	bool added = false;
+	for (const auto& n : names)
+	{
+		if (n.empty())
+			continue;
+		std::string l = "U: " + n;
+		if (have.insert(l).second)
+		{
+			lines.push_back(l);
+			added = true;
+		}
+	}
+	if (!added)
+		return false;
+	out.clear();
+	for (const auto& l : lines)
+		out += l + "\n";
+	return true;
+}
+
+// carpetas del zip que quedan vacias (ninguna otra entrada cuelga de ellas), con la '/' final.
+// Se listan en el manifest como "U: ruta/carpeta/" para que se creen al instalar.
+static std::vector<std::string> emptyDirsOf(const std::vector<std::string>& files, const std::vector<std::string>& dirs)
+{
+	std::unordered_set<std::string> parents; // toda carpeta que contiene algo
+	auto addParents = [&](const std::string& p) {
+		size_t pos = 0;
+		while ((pos = p.find('/', pos)) != std::string::npos)
+		{
+			parents.insert(p.substr(0, pos + 1));
+			pos++;
+		}
+	};
+	for (const auto& f : files)
+		addParents(f);
+	for (const auto& d : dirs)
+		if (d.size() > 1)
+			addParents(d.substr(0, d.size() - 1)); // sin la '/' final: la carpeta no es su propio padre
+
+	std::vector<std::string> result;
+	std::unordered_set<std::string> seen;
+	for (const auto& d : dirs)
+		if (d.size() > 1 && d.back() == '/' && parents.find(d) == parents.end() && seen.insert(d).second)
+			result.push_back(d);
+	return result;
+}
+
 Package::Package(int state)
 {
 	this->pkg_name = "?";
@@ -335,7 +425,12 @@ bool Package::install(const std::string& pkg_path, const std::string& tmp_path, 
 	{
 		printf("--> Valid Zip file\n");
 		//! First extract the Manifest
-		HomebrewZip.ExtractFile(ManifestPathInternal, ManifestPath);
+		if (HomebrewZip.ExtractFile(ManifestPathInternal, ManifestPath) != 0 && isAutoManifest(ManifestPath))
+		{
+			// este zip no trae manifest: el automatico de una instalacion anterior (que incluye los
+			// archivos de aquel zip y de los zips adicionales) ya no vale, se vuelve a generar
+			std::remove(ManifestPath.c_str());
+		}
 
 		//! Then extract the info.json file (to know what version we have installed and stuff)
 		HomebrewZip.ExtractFile(jsonPathInternal, jsonPath);
@@ -356,7 +451,11 @@ bool Package::install(const std::string& pkg_path, const std::string& tmp_path, 
 		{
 			printf("HB zip is valid\n");
 			// generate a pseudo-manifest from the zip file
-			this->manifest = Manifest(HomebrewZip.PathDump(), ROOT_PATH);
+			std::vector<std::string> zipNames = HomebrewZip.PathDump();
+			// carpetas vacias del zip: se listan ("U: ruta/carpeta/") para que se creen al instalar
+			for (const auto& d : emptyDirsOf(zipNames, HomebrewZip.DirDump()))
+				zipNames.push_back(d);
+			this->manifest = Manifest(zipNames, ROOT_PATH);
 		} else {
 			printf("Not a zip but going for it\n");
 			// we're not a zip, so just put our one file path in the manifest
@@ -398,6 +497,7 @@ bool Package::install(const std::string& pkg_path, const std::string& tmp_path, 
 
 		std::ofstream pseudomanifest(ManifestPath);
 		printf("--> Writing pseudo-manifest to %s\n", ManifestPath.c_str());
+		pseudomanifest << kAutoManifestMarker << std::endl;
 		for (const auto& entry : manifest.getEntries()) {
 			pseudomanifest << entry.raw << std::endl;
 		}
@@ -518,6 +618,16 @@ bool Package::install(const std::string& pkg_path, const std::string& tmp_path, 
 			// only continue if it's not in our incoming package path set
 			if (incoming_package_paths.find(path) == incoming_package_paths.end())
 			{
+				if (!path.empty() && path.back() == '/')
+				{
+					// carpeta listada que ya no esta en el manifest nuevo: solo se borra si sigue vacia
+					std::string d = path;
+					while (!d.empty() && d.back() == '/')
+						d.pop_back();
+					if (!d.empty())
+						rmdir(d.c_str());
+					continue;
+				}
 				std::remove(path.c_str());
 				// printf("REMOVING: %s\n", path.c_str());
 			}
@@ -714,6 +824,8 @@ int Package::installDirect(const std::string& pkg_path, int zipIndex, int zipTot
 
 		if (haveManifest && !writeSmall(ManifestPath, mBytes))
 			return stop("No se pudo escribir en la SD (manifest.install).\nRevisa que la SD no este llena ni protegida.");
+		if (!haveManifest && isAutoManifest(ManifestPath))
+			std::remove(ManifestPath.c_str()); // el automatico de una instalacion anterior ya no vale (ver install())
 		if (haveJson && !writeSmall(jsonPath, jBytes))
 			return stop("No se pudo escribir en la SD (info.json).\nRevisa que la SD no este llena ni protegida.");
 
@@ -722,12 +834,20 @@ int Package::installDirect(const std::string& pkg_path, int zipIndex, int zipTot
 		{
 			// sin manifest utilizable: se instalan todos los archivos del zip (como el camino normal)
 			std::vector<std::string> names;
+			std::vector<std::string> dirNames;
 			for (const auto& e : idx.entries)
+			{
 				if (!e.isDir())
 					names.push_back(e.name);
+				else if (!badPath(e.name))
+					dirNames.push_back(e.name);
+			}
+			// carpetas vacias del zip: se listan ("U: ruta/carpeta/") para que se creen al instalar
+			for (const auto& d : emptyDirsOf(names, dirNames))
+				names.push_back(d);
 			this->manifest = Manifest(names, ROOT_PATH);
 
-			std::string pm;
+			std::string pm = std::string(kAutoManifestMarker) + "\n";
 			for (const auto& entry : manifest.getEntries())
 				pm += entry.raw + "\n";
 			if (!writeSmall(ManifestPath, pm))
@@ -837,6 +957,31 @@ int Package::installDirect(const std::string& pkg_path, int zipIndex, int zipTot
 	printf("--> Instalacion directa de [%s] zip %d/%d: %zu archivos, %s en la SD, %d conexiones\n", this->pkg_name.c_str(),
 	       zipIndex, zipTotal, plan.targets.size(), getHumanReadableBytes(plan.uncompressedBytes(idx)).c_str(), conns);
 
+	// zips adicionales: si el manifest lo genero el programa, se agregan sus archivos para que
+	// tambien se borren al desinstalar (se anota ANTES de bajar: si se corta a medias, lo ya
+	// escrito igual queda registrado)
+	if (!isBase)
+	{
+		std::vector<std::string> names, dirNames;
+		for (const auto& en : idx.entries)
+		{
+			if (!en.isDir())
+				names.push_back(en.name);
+			else if (!badPath(en.name))
+				dirNames.push_back(en.name);
+		}
+		// carpetas vacias del zip: se crean siempre y, si el manifest es automatico, se listan
+		for (const auto& d : emptyDirsOf(names, dirNames))
+		{
+			names.push_back(d);
+			emptyDirs.push_back(std::string(ROOT_PATH) + d);
+		}
+		const std::string mPath = pkg_path + this->pkg_name + "/manifest.install";
+		std::string merged;
+		if (autoManifestAppend(mPath, names, merged) && !writeSmall(mPath, merged))
+			printf("--> AVISO: no se pudo agregar el zip %d al manifest\n", zipIndex);
+	}
+
 	zipdirect::Options opt;
 	opt.progress = [](double p) {
 		if (networking_callback != nullptr)
@@ -922,8 +1067,21 @@ int Package::installDirect(const std::string& pkg_path, int zipIndex, int zipTot
 
 	// archivos que estaban en el manifest anterior y ya no estan en el nuevo
 	for (const auto& path : existing_package_paths)
-		if (incoming_package_paths.find(path) == incoming_package_paths.end())
+	{
+		if (incoming_package_paths.find(path) != incoming_package_paths.end())
+			continue;
+		if (!path.empty() && path.back() == '/')
+		{
+			// carpeta listada que ya no esta en el manifest nuevo: solo se borra si sigue vacia
+			std::string d = path;
+			while (!d.empty() && d.back() == '/')
+				d.pop_back();
+			if (!d.empty())
+				rmdir(d.c_str());
+		}
+		else
 			std::remove(path.c_str());
+	}
 
 	this->runtime_used_direct = true;
 	printf("--> Instalacion directa terminada: %llu archivos en %.1f s\n", (unsigned long long)st.files, st.seconds);
@@ -967,7 +1125,36 @@ bool Package::installExtraZip(const std::string& pkg_path, const std::string& tm
 		return false;
 	}
 
-	// extraer todo directo, sin manifest
+	// si el manifest del zip 1 lo genero el programa (no traia uno), se agregan los archivos de este
+	// zip para que tambien se borren al desinstalar; un manifest.install propio nunca se modifica
+	{
+		const std::string mPath = std::string(pkg_path) + this->pkg_name + "/manifest.install";
+		std::string merged;
+		std::vector<std::string> zipNames = HomebrewZip.PathDump();
+		// carpetas vacias del zip: se crean siempre y, si el manifest es automatico, se listan
+		for (const auto& d : emptyDirsOf(zipNames, HomebrewZip.DirDump()))
+		{
+			zipNames.push_back(d);
+			std::string full = std::string(ROOT_PATH) + d;
+			while (!full.empty() && full.back() == '/')
+				full.pop_back();
+			if (!full.empty())
+			{
+				g_libget_created.beforeDir(full);
+				CreateSubfolder(full);
+			}
+		}
+		if (autoManifestAppend(mPath, zipNames, merged))
+		{
+			std::ofstream mf(mPath);
+			mf << merged;
+			mf.close();
+			if (!mf)
+				printf("--> AVISO: no se pudo agregar el zip %d al manifest\n", zipIndex);
+		}
+	}
+
+	// extraer todo directo
 	if (HomebrewZip.ExtractAllWithProgress(ROOT_PATH) != 0)
 		return false; // cancelado por el usuario o fallo la extraccion de un archivo
 
@@ -1526,6 +1713,18 @@ bool Package::remove(std::string_view pkg_path)
 			}
 			i++;
 			const std::string& DeletePath = entry.path;
+
+			// carpetas listadas en el manifest ("U: ruta/carpeta/"): al desinstalar solo se borran si
+			// siguen vacias (rmdir no borra una carpeta con archivos, p. ej. los que genero el programa)
+			if (!DeletePath.empty() && DeletePath.back() == '/')
+			{
+				std::string d = DeletePath;
+				while (!d.empty() && d.back() == '/')
+					d.pop_back();
+				if (!d.empty())
+					uniq_folders.insert(d);
+				continue;
+			}
 
 			// the current directory
 			std::string cur_dir = dir_name(DeletePath);
