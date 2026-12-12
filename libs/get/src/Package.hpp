@@ -68,8 +68,8 @@ public:
 	enum { DIRECT_DONE = 0, DIRECT_CLASSIC = 1, DIRECT_STOP = 2 };
 	int installDirect(const std::string& pkg_path, int zipIndex, int zipTotal);
 
-	// limite de zips por componente (zip_url, zip_url_2 ... zip_url_10)
-	static constexpr int MAX_ZIPS = 10;
+	// limite de zips por componente (zip_url, zip_url_2 ... zip_url_15)
+	static constexpr int MAX_ZIPS = 15;
 	// "numero de zip" reservado para el zip del idioma elegido ("opciones")
 	static constexpr int OPTION_ZIP_INDEX = MAX_ZIPS + 1;
 	// maximo de idiomas en "opciones"
@@ -318,7 +318,7 @@ private:
 
 	std::string sourceUrl;
 	std::string zipUrl;   // optional direct zip URL (overrides repo default)
-	std::vector<std::string> extraZipUrls; // zip_url_2 ... zip_url_10 (indice 0 = zip 2)
+	std::vector<std::string> extraZipUrls; // zip_url_2 ... zip_url_15 (indice 0 = zip 2)
 	std::vector<std::string> install_nsps; // "instalacion" en repo.json: rutas
 	                          // (relativas a ROOT_PATH) de los .nsp/.nsz/.xci a
 	                          // instalar automaticamente, en orden. Vacio por
