@@ -2,7 +2,7 @@ BINARY      := scene_eshop
  
 APP_TITLE   := Scene Eshop
 APP_AUTHOR  := Luigi Switch Scene
-APP_VERSION := 5.9.3
+APP_VERSION := 5.9.4
  
 SOURCES     += gui console
 DEBUG_BUILD := 0
