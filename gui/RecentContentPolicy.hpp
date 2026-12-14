@@ -22,13 +22,16 @@
 //
 // Para cambiar cuantos dias hay que esperar, solo edita el valor de abajo.
 // ---------------------------------------------------------------------------
-static const int kRecentContentRestrictionDays = 7;
+static const int kRecentContentRestrictionDays = 0; // 0 = sin espera para nadie (antes: 7)
 
 // Devuelve true si, dado el timestamp unix de actualizacion de un paquete
 // (Package::getUpdatedAtTimestamp()), ese paquete todavia se considera
 // "reciente" (dentro de la ventana de espera) en este momento.
 inline bool isPackageRecentlyUpdated(int updatedTimestamp)
 {
+	if (kRecentContentRestrictionDays <= 0)
+		return false; // espera desactivada: todos pueden descargar desde el primer momento
+
 	if (updatedTimestamp <= 0)
 		return false; // sin fecha valida conocida, no se restringe por antiguedad
 
