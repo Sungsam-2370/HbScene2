@@ -316,6 +316,7 @@ AppDetails::AppDetails(Package& package, AppList* appList, AppCard* appCard)
 	, removeBtn(i18n("details.remove"), X_BUTTON, DETAILS_BTN_STYLE)
 	, cancel(i18n("details.cancel"), B_BUTTON, DETAILS_BTN_STYLE)
 	, langBtn("Elegir idioma", A_BUTTON, DETAILS_BTN_STYLE)
+	, queueBtn("Añadir a la cola", Y_BUTTON, DETAILS_BTN_STYLE)
 	, details(getPackageDetails(&package).c_str(), 20 / SCALER, &white, false, 300)
 	, langTag(" ", 20 / SCALER, &sdGood, false, 300)
 	, sdFree(" ", 20 / SCALER, &white, false, 300)
@@ -329,6 +330,7 @@ AppDetails::AppDetails(Package& package, AppList* appList, AppCard* appCard)
 	, downloadPercent("0%", 24 / SCALER, &white)
 	, cancelHint(" ", 20 / SCALER, &white)
 	, downloadSpeed(" ", 20 / SCALER, &white)
+	, queueInfo(" ", 22 / SCALER, &white)
 	, hintLeft("Mantén", 20 / SCALER, &white)
 	, hintRight("5 segundos para cancelar", 20 / SCALER, &white)
 	, hintIcon(Button::getControllerButtonImageForPlatform(B_BUTTON, false, false))
@@ -414,6 +416,19 @@ AppDetails::AppDetails(Package& package, AppList* appList, AppCard* appCard)
 		};
 		download.updateText("Aporte reciente");
 	}
+
+#if !defined(_3DS) && !defined(_3DS_MOCK)
+	// cola de instalaciones: solo para lo que se puede descargar ahora mismo
+	// (no instalado, sin bloqueo por PkUnico / aporte reciente, y no la propia tienda)
+	canQueue = !blockedByCategoryValidation && !blockedByRecency &&
+	           package.getStatus() != INSTALLED &&
+	           package.getPackageName() != APP_SHORTNAME;
+	if (canQueue)
+	{
+		queueBtn.action = std::bind(&AppDetails::toggleQueue, this);
+		queueBtn.updateText(queueLabel());
+	}
+#endif
 
 #if defined(_3DS) || defined(_3DS_MOCK)
 	download.position(SCREEN_WIDTH / SCALER - download.width / SCALER, 360);
@@ -501,6 +516,8 @@ AppDetails::AppDetails(Package& package, AppList* appList, AppCard* appCard)
 		super::append(&removeBtn);
 	}
 	super::append(&cancel);
+	if (canQueue)
+		super::append(&queueBtn);
 	// instalado y al dia + "opciones": boton para cambiar de idioma sin bajar todo otra vez
 	if (package.hasLanguageOptions() && package.getStatus() == INSTALLED)
 	{
@@ -733,6 +750,13 @@ void AppDetails::proceed()
 {
 	if (this->operating) return;
 
+	// pantalla abierta por la cola: el idioma ya se eligio al anadirlo
+	if (this->queueMode)
+	{
+		this->queueAutoStart = false;
+		this->pendingOption = this->queueOption;
+	}
+
 	// Borrar: pide confirmacion (cubre el boton de borrar y la X del boton principal)
 	if (isUninstall())
 	{
@@ -747,7 +771,7 @@ void AppDetails::proceed()
 	// Si el paquete trae la linea "aviso" en repo.json, se muestra antes de
 	// descargar: A / touch en "Aceptar" confirma, B / touch en "Cancelar" cancela.
 	// (al desinstalar no hace falta)
-	if (!isUninstall() && !languageOnly && !this->package->getNotice().empty())
+	if (!isUninstall() && !languageOnly && !this->queueMode && !this->package->getNotice().empty())
 	{
 		bool confirmed = ((MainDisplay*)RootDisplay::mainDisplay)->showFullscreenPrompt(
 			"Aviso", this->package->getNotice(), true);
@@ -759,7 +783,7 @@ void AppDetails::proceed()
 	// (con "Elegir idioma" el idioma ya viene elegido en pendingOption). B cancela todo.
 	int chosenOption = pendingOption;
 	pendingOption = -1;
-	if (!isUninstall() && chosenOption < 0 && this->package->hasLanguageOptions())
+	if (!isUninstall() && !this->queueMode && chosenOption < 0 && this->package->hasLanguageOptions())
 	{
 		chosenOption = askLanguage();
 		if (chosenOption < 0)
@@ -775,6 +799,13 @@ void AppDetails::proceed()
 		if (sd.freeKnown && sd.needKnown)
 		{
 			auto mb = [](uint64_t b) { return std::to_string((b + 1048575) / 1048576) + " MB"; };
+			if (sd.freeBytes < sd.minimum && this->queueMode)
+			{
+				// en la cola no se frena todo por uno: se anota y se sigue con el siguiente
+				queueRecord(2, "Sin espacio suficiente en la SD");
+				queueAdvance(false);
+				return;
+			}
 			if (sd.freeBytes < sd.minimum)
 			{
 				((MainDisplay*)RootDisplay::mainDisplay)->showFullscreenPrompt(
@@ -797,7 +828,14 @@ void AppDetails::proceed()
 					"Quieres continuar?",
 					true);
 				if (!go)
+				{
+					if (this->queueMode)
+					{
+						queueRecord(2, "Omitido (poco espacio en la SD)");
+						queueAdvance(false);
+					}
 					return;
+				}
 			}
 		}
 	}
@@ -822,6 +860,15 @@ void AppDetails::proceed()
 	super::append(&downloadProgress);
 	super::append(&downloadStatus);
 	super::append(&downloadPercent);
+	if (this->queueMode)
+	{
+		auto& q = HBAS::InstallQueue::st();
+		queueInfo.setText("Cola: " + std::to_string(q.total - (int)q.items.size()) + " de " + std::to_string(q.total) +
+		                  "  -  " + HBAS::InstallQueue::shortTitle(*this->package, 40));
+		queueInfo.update();
+		queueInfo.position(SCREEN_WIDTH / 2 - downloadProgress.width / 2, PANE_WIDTH / 2 - 115 / SCALER);
+		super::append(&queueInfo);
+	}
 	gRestMode = false;
 	restAllowed = false;
 	restPercentStr = "0%";
@@ -1206,6 +1253,7 @@ void AppDetails::proceed()
 	super::remove(&downloadStatus);
 	super::remove(&downloadPercent);
 	super::remove(&downloadSpeed);
+	super::remove(&queueInfo);
 	super::remove(&cancelHint);
 	super::remove(&hintLeft);
 	super::remove(&hintIcon);
@@ -1282,7 +1330,24 @@ void AppDetails::proceed()
 				message += "\n\n" + langNote;
 		}
 
-		((MainDisplay*)RootDisplay::mainDisplay)->showFullscreenPrompt(title, message, false);
+		if (!this->queueMode)
+			((MainDisplay*)RootDisplay::mainDisplay)->showFullscreenPrompt(title, message, false);
+		else if (userCancelled)
+			queueRecord(2, "Cancelado");
+		else if (succeeded)
+			queueRecord(0, "");
+		else
+			queueRecord(1, package->runtime_install_status.empty() ? "No se pudo completar la instalacion" : package->runtime_install_status);
+	}
+
+	if (this->queueMode)
+	{
+		// sin aviso por componente: se pasa al siguiente (o al resumen final)
+		this->package->updateStatus(get->mPkg_path);
+		this->forceUninstall = false;
+		this->operating = false;
+		queueAdvance(userCancelled);
+		return;
 	}
 
 	// refresh the screen
@@ -1354,6 +1419,8 @@ void AppDetails::layoutFooter()
 		start->setFlat(true, light, textColor);
 	if (hasLangBtn)
 		langBtn.setFlat(true, light, textColor);
+	if (canQueue)
+		queueBtn.setFlat(true, light, textColor);
 
 	const int footerY = SCREEN_HEIGHT - (SIDEBAR_FOOTER_HEIGHT - SIDEBAR_FOOTER_LINE) / 2 - cancel.height / 2;
 	const int gap = 24 / SCALER;
@@ -1376,6 +1443,8 @@ void AppDetails::layoutFooter()
 	}
 	else
 	{
+		if (canQueue)
+			right.push_back(&queueBtn); // el mas a la izquierda del grupo
 		if (hasRemoveBtn)
 			right.push_back(&removeBtn);
 		if (start)
@@ -1455,7 +1524,175 @@ void AppDetails::back()
 {
 	if (this->operating) return;
 
+	// pantalla de la cola que aun no empezo: se detiene la cola y el componente sigue pendiente
+	if (this->queueMode && this->queueAutoStart)
+	{
+		HBAS::InstallQueue::requeueCurrent();
+		HBAS::InstallQueue::st().running = false;
+	}
+
 	RootDisplay::switchSubscreen(nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// Cola de instalaciones (ver InstallQueue.hpp)
+// ---------------------------------------------------------------------------
+std::string AppDetails::queueLabel() const
+{
+	return HBAS::InstallQueue::contains(this->package->getPackageName()) ? "Quitar de la cola" : "Añadir a la cola";
+}
+
+void AppDetails::toggleQueue()
+{
+	if (this->operating || this->queueMode || !this->canQueue)
+		return;
+
+	auto* md = (MainDisplay*)RootDisplay::mainDisplay;
+	const std::string name = this->package->getPackageName();
+
+	if (HBAS::InstallQueue::st().running)
+	{
+		md->showFullscreenPrompt("Cola en curso", "No se puede cambiar la cola mientras se esta instalando", false);
+		return;
+	}
+
+	if (HBAS::InstallQueue::contains(name))
+	{
+		HBAS::InstallQueue::removeByName(name);
+	}
+	else
+	{
+		if (HBAS::InstallQueue::count() >= HBAS::InstallQueue::kMaxItems)
+		{
+			md->showFullscreenPrompt("Cola llena",
+			                         "La cola admite hasta " + std::to_string(HBAS::InstallQueue::kMaxItems) +
+			                             " componentes.\n\nInicia la cola o quita alguno desde\nHerramientas -> Cola de descargas",
+			                         false);
+			return;
+		}
+
+		// lo que normalmente se pregunta al descargar se pregunta ahora, para que
+		// la cola despues corra sola sin detenerse
+		if (!this->package->getNotice().empty())
+		{
+			if (!md->showFullscreenPrompt("Aviso", this->package->getNotice(), true))
+				return;
+		}
+		int option = -1;
+		if (this->package->hasLanguageOptions())
+		{
+			option = askLanguage();
+			if (option < 0)
+				return;
+		}
+		HBAS::InstallQueue::add(*this->package, option, this->appList);
+	}
+
+	queueBtn.updateText(queueLabel());
+	layoutFooter();
+}
+
+AppDetails* AppDetails::makeQueued(AppList* list)
+{
+	auto& q = HBAS::InstallQueue::st();
+	if (q.items.empty() || !list)
+		return nullptr;
+
+	HBAS::InstallQueue::Item it = q.items.front();
+	q.items.erase(q.items.begin());
+	q.current = it;
+	q.hasCurrent = true;
+	q.keepAlive.push_back(it.package); // la pantalla guarda un puntero: debe seguir viva hasta que termine la tanda
+
+	AppDetails* d = new AppDetails(*it.package, list, nullptr);
+	d->queueMode = true;
+	d->queueAutoStart = true;
+	d->queueOption = it.option;
+	return d;
+}
+
+void AppDetails::startQueue(AppList* list)
+{
+	auto& q = HBAS::InstallQueue::st();
+	if (q.running || q.items.empty() || !list)
+		return;
+
+	q.keepAlive.clear(); // de la tanda anterior (ya no hay pantallas que las usen)
+	q.outcomes.clear();
+	q.hasCurrent = false;
+	q.total = (int)q.items.size();
+	q.running = true;
+
+	AppDetails* first = makeQueued(list);
+	if (first)
+		RootDisplay::switchSubscreen(first);
+	else
+		q.running = false;
+}
+
+void AppDetails::queueRecord(int kind, const std::string& detail)
+{
+	HBAS::InstallQueue::Outcome o;
+	o.title = this->package->getTitle();
+	o.kind = kind;
+	// solo la primera linea y corta: el resumen final lista todos los componentes
+	o.detail = detail.substr(0, detail.find('\n'));
+	if (o.detail.size() > 80)
+		o.detail.resize(80);
+	HBAS::InstallQueue::st().outcomes.push_back(o);
+}
+
+void AppDetails::queueAdvance(bool stopped)
+{
+	auto& q = HBAS::InstallQueue::st();
+
+	if (stopped)
+		HBAS::InstallQueue::requeueCurrent(); // cancelado: queda al principio para reintentarlo
+	else
+		q.hasCurrent = false;
+
+	// quedan pendientes: se abre la pantalla del siguiente
+	if (!stopped && !q.items.empty())
+	{
+		AppDetails* next = makeQueued(this->appList);
+		if (next)
+		{
+			RootDisplay::switchSubscreen(next);
+			return;
+		}
+	}
+
+	// fin de la tanda: resumen
+	q.running = false;
+	int ok = 0, bad = 0, skipped = 0;
+	std::string lines;
+	for (const auto& o : q.outcomes)
+	{
+		const char* tag = o.kind == 0 ? "OK" : (o.kind == 1 ? "FALLO" : "OMITIDO");
+		if (o.kind == 0)
+			ok++;
+		else if (o.kind == 1)
+			bad++;
+		else
+			skipped++;
+		std::string t = HBAS::InstallQueue::shortText(o.title, 34);
+		lines += std::string(tag) + " - " + t;
+		if (!o.detail.empty())
+			lines += " (" + o.detail + ")";
+		lines += "\n";
+	}
+
+	std::string msg = std::to_string(ok) + " instalados, " + std::to_string(bad) + " con fallo, " +
+	                  std::to_string(skipped) + " omitidos\n\n" + lines;
+	if (!q.items.empty())
+		msg += "\nQuedan " + std::to_string(q.items.size()) + " en la cola (Herramientas -> Cola de descargas)";
+
+	((MainDisplay*)RootDisplay::mainDisplay)->showFullscreenPrompt(stopped ? "Cola detenida" : "Cola terminada", msg, false);
+
+	// no se libera q.keepAlive aqui: esta pantalla sigue dibujandose un cuadro mas y usa su paquete
+	q.outcomes.clear();
+	RootDisplay::switchSubscreen(nullptr);
+	this->appList->update();
 }
 
 void AppDetails::moreByAuthor()
@@ -1474,6 +1711,16 @@ bool AppDetails::process(InputEvents* event)
 {
 	if (event->isTouchDown())
 		this->dragging = true;
+
+	// pantalla abierta por la cola: se deja dibujar unos cuadros (la barra de progreso
+	// solo se actualiza si la pantalla ya se dibujo al menos una vez) y luego instala sola
+	if (this->queueAutoStart && !this->operating)
+	{
+		if (++this->queueFrames < 3)
+			return true;
+		this->proceed();
+		return true;
+	}
 
 	if (this->operating) return false;
 

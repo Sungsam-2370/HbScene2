@@ -29,6 +29,7 @@
 // ---------------------------------------------------------------------------
 
 #include <zlib.h>
+#include "CoreAffinity.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -617,6 +618,7 @@ private:
 
 	void loop()
 	{
+		libget_pin_thread_to_core(LIBGET_CORE_DISK_WRITER);
 		Op op;
 		while (queue_.pop(op))
 		{
@@ -1055,6 +1057,7 @@ inline Attempt runAttempt(nspinstall::ByteSource& src, const std::vector<Target>
 
 	// hilo que descomprime: saca de la cola y alimenta el automata
 	std::thread worker([&] {
+		libget_pin_thread_to_core(LIBGET_CORE_DECOMPRESS);
 		std::vector<std::uint8_t> blk;
 		while (q.pop(blk))
 		{

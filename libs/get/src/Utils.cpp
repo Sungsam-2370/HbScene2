@@ -3,6 +3,7 @@
 
 // CURLOPT_PROGRESSFUNCTION deprecated in 7.32.0 and is replaced with CURLOPT_XFERINFOFUNCTION
 #include <curl/curl.h>
+#include "CoreAffinity.hpp"
 #if LIBCURL_VERSION_NUM >= 0x072000
 	#define COMPAT_CURL_PROGRESS_OPTION CURLOPT_XFERINFOFUNCTION
 #else
@@ -795,6 +796,7 @@ static bool downloadFileSegmented(const std::string& remote_path, const std::str
 	std::mutex wMutex;
 	std::condition_variable wCv;
 	std::thread writer([&]() {
+		libget_pin_thread_to_core(LIBGET_CORE_DISK_WRITER); // la SD en el nucleo 1, lejos de la interfaz
 		for (;;)
 		{
 			long idx = nextWrite.load();

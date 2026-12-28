@@ -1,5 +1,6 @@
 // Modified from Zarklord1 : https://github.com/Zarklord1/WiiU_Save_Manager (src/file_utils/Zip.cpp)
 #include <cstdint>
+#include "CoreAffinity.hpp"
 #include <dirent.h>
 #include <fcntl.h>
 #include <stdlib.h>
@@ -621,6 +622,7 @@ public:
 private:
 	void loop()
 	{
+		libget_pin_thread_to_core(LIBGET_CORE_DISK_WRITER);
 		for (;;)
 		{
 			std::unique_lock<std::mutex> lk(m_);

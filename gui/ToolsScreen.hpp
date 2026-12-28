@@ -29,6 +29,8 @@ public:
 	void wipeIconCache();
 	void toggleColumns();
 	void toggleGroupByLetters();
+	// Cola de instalaciones: iniciar, quitar un componente o vaciarla (ver InstallQueue.hpp)
+	void openQueue();
 
 private:
 	Get* get = NULL;
@@ -41,6 +43,7 @@ private:
 	Button wipeCacheBtn;
 	Button columnsBtn;
 	Button groupBtn;
+	Button queueBtn;
 
 	// solo para navegar con el D-pad/cursor -- apuntan a los botones de
 	// arriba, no son dueños de la memoria (los botones son miembros, no

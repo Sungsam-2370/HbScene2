@@ -5,6 +5,7 @@
 #include "AppCard.hpp"
 #include "DimOverlay.hpp"
 #include "RangeProbe.hpp"
+#include "InstallQueue.hpp"
 
 class AppList;
 
@@ -60,6 +61,14 @@ public:
 	void back();
 	void launch();
 
+	// --- cola de instalaciones (ver InstallQueue.hpp) ---
+	// Anade o quita este componente de la cola (boton Y).
+	void toggleQueue();
+	// Empieza a instalar lo que haya en la cola, uno tras otro (se llama desde Herramientas).
+	static void startQueue(AppList* list);
+	// Texto del boton segun este componente este o no en la cola.
+	std::string queueLabel() const;
+
 	void moreByAuthor();
 	void leaveFeedback();
 
@@ -79,6 +88,16 @@ private:
 	bool forceUninstall = false;
 	bool hasRemoveBtn = false;
 	bool hasLangBtn = false;
+	bool canQueue = false;        // se puede anadir a la cola (no instalado, no bloqueado)
+	// pantalla abierta por la cola: instala sola, sin avisos, y pasa al siguiente
+	bool queueMode = false;
+	bool queueAutoStart = false;  // aun no empezo (espera unos cuadros para dibujarse antes)
+	int queueFrames = 0;
+	int queueOption = -1;         // idioma elegido al anadirlo
+	static AppDetails* makeQueued(AppList* list); // saca el siguiente de la cola (o nullptr)
+	// Termina este elemento de la cola: pasa al siguiente o muestra el resumen y vuelve a la lista.
+	void queueAdvance(bool stopped);
+	void queueRecord(int kind, const std::string& detail);
 	bool languageOnly = false; // la operacion en curso es solo el cambio de idioma
 	int pendingOption = -1;    // idioma ya elegido para la proxima operacion (-1 = preguntar)
 	// muestra el menu "Elige tu idioma"; devuelve el indice de "opciones" o -1 si se cancela
@@ -90,6 +109,7 @@ private:
 	Button removeBtn; // "Borrar" cuando hay una actualizacion pendiente
 	Button cancel;
 	Button langBtn;   // "Elegir idioma" (solo instalado + al dia + con "opciones")
+	Button queueBtn;  // "Anadir a la cola" / "Quitar de la cola" (Y)
 	TextElement details;
 	TextElement langTag; // "Idioma a seleccionar" (verde), debajo de la licencia
 	TextElement sdFree;    // titulo: espacio libre en la SD (siempre blanco)
@@ -103,6 +123,7 @@ private:
 	TextElement downloadPercent;
 	TextElement cancelHint; // cuenta regresiva / "Cancelando..." (el aviso normal es hintLeft + icono + hintRight)
 	TextElement downloadSpeed; // "12.4 MB/s  |  8 conexiones" (solo mientras se descarga)
+	TextElement queueInfo;     // "Cola: 2 de 5" (solo cuando esta pantalla la abrio la cola)
 	bool showSpeed = false;    // true cuando la fase actual es la descarga
 
 	// aviso normal de cancelacion: "Mantén [B] 5 segundos para cancelar" (texto + icono + texto)

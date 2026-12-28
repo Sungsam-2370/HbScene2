@@ -8,6 +8,8 @@
 #include "MainDisplay.hpp"
 #include "ThemeManager.hpp"
 #include "GridSettings.hpp"
+#include "AppDetails.hpp"
+#include "InstallQueue.hpp"
 
 #include "../libs/chesto/src/Texture.hpp"
 #include "../libs/chesto/src/RootDisplay.hpp"
@@ -27,6 +29,11 @@ static std::string groupLabel()
 	return HBAS::GridSettings::groupByLetters ? "Agrupar por letras: Si" : "Agrupar por letras: No";
 }
 
+static std::string queueLabelText()
+{
+	return "Cola de descargas (" + std::to_string(HBAS::InstallQueue::count()) + ")";
+}
+
 ToolsScreen::ToolsScreen(Get* get)
 	: get(get)
 	, title("Herramientas", 32, &HBAS::ThemeManager::textPrimary)
@@ -36,6 +43,7 @@ ToolsScreen::ToolsScreen(Get* get)
 	, wipeCacheBtn("Limpieza de cache", 0, false, 32, BTN_WIDTH)
 	, columnsBtn(columnsLabel(), 0, false, 32, BTN_WIDTH)
 	, groupBtn(groupLabel(), 0, false, 32, BTN_WIDTH)
+	, queueBtn(queueLabelText(), 0, false, 32, BTN_WIDTH)
 {
 
 	this->width = SCREEN_WIDTH;
@@ -79,6 +87,12 @@ ToolsScreen::ToolsScreen(Get* get)
 	groupBtn.action = std::bind(&ToolsScreen::toggleGroupByLetters, this);
 	this->append(&groupBtn);
 	buttons.push_back(&groupBtn);
+	y += groupBtn.height + BTN_HEIGHT_GAP;
+
+	queueBtn.position(startX, y);
+	queueBtn.action = std::bind(&ToolsScreen::openQueue, this);
+	this->append(&queueBtn);
+	buttons.push_back(&queueBtn);
 }
 
 ToolsScreen::~ToolsScreen()
@@ -163,6 +177,50 @@ void ToolsScreen::toggleGroupByLetters()
 	// solo tiene efecto con el orden alfabetico (y no en Novedades)
 	HBAS::GridSettings::toggleGroupByLetters();
 	groupBtn.updateText(groupLabel());
+}
+
+void ToolsScreen::openQueue()
+{
+	auto& q = HBAS::InstallQueue::st();
+	auto* md = (MainDisplay*)RootDisplay::mainDisplay;
+
+	if (q.items.empty())
+	{
+		md->showFullscreenPrompt(
+			"Cola de descargas",
+			"La cola esta vacia\n\n"
+			"Abre un componente y usa \"Añadir a la cola\" (Y).\n"
+			"Despues vuelve aqui para iniciarla: se instalan\n"
+			"uno tras otro sin tener que confirmar cada uno.",
+			false);
+		return;
+	}
+
+	const std::string n = std::to_string(q.items.size());
+	std::vector<std::string> choices = { "Iniciar cola (" + n + ")", "Quitar un componente", "Vaciar la cola" };
+	const int pick = md->showChoicePrompt("Cola de descargas (" + n + ")", choices);
+
+	if (pick == 0)
+	{
+		// la pantalla de instalacion reemplaza a esta; al terminar se vuelve a la lista
+		AppDetails::startQueue(q.list);
+		return;
+	}
+	else if (pick == 1)
+	{
+		std::vector<std::string> names;
+		for (const auto& it : q.items)
+			names.push_back(HBAS::InstallQueue::shortTitle(*it.package, 30));
+		const int which = md->showChoicePrompt("Quitar de la cola", names);
+		if (which >= 0)
+			HBAS::InstallQueue::removeAt((size_t)which);
+	}
+	else if (pick == 2)
+	{
+		HBAS::InstallQueue::clear();
+	}
+
+	queueBtn.updateText(queueLabelText());
 }
 
 void ToolsScreen::wipeIconCache()
