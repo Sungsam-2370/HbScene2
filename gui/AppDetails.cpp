@@ -1,3 +1,5 @@
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <vector>
@@ -8,6 +10,7 @@
 #if defined(SWITCH)
 #include <switch.h>
 #include "../libs/get/src/nspinstall/NspAutoInstall.hpp"
+#include "../libs/get/src/nspinstall/ForwarderInstall.hpp"
 #include "../libs/get/src/nspinstall/es_ipc.h"
 #include "../libs/get/src/nspinstall/ns_ext_ipc.h"
 #endif
@@ -1098,6 +1101,96 @@ void AppDetails::proceed()
 
 			if (!nspResult.success)
 				succeeded = false;
+		}
+
+		// --- Paso 3a: forwarder generado por el programa (repo.json: "forwarder") ---
+		// Si el componente trae "forwarder", el forwarder se crea aca mismo con los datos del
+		// repo.json (title, author, version, binary) y la imagen forwarder.jpg de su carpeta;
+		// "instalacion" no se usa. Sin "forwarder" este paso no hace nada y no da error.
+		// Un fallo aqui NO invalida la instalacion del componente: solo se avisa.
+		if (succeeded && !languageOnly && package->hasForwarder() && !libget_cancelled())
+		{
+			downloadStatus.setText("Creando forwarder...");
+			downloadStatus.update();
+			downloadPercent.setText("0%");
+			downloadPercent.update();
+			downloadPercent.constrain(ALIGN_CENTER_HORIZONTAL, 0);
+			downloadProgress.percent = 0;
+			RootDisplay::mainDisplay->render(NULL);
+
+			fwdinstall::Spec fw;
+			fw.name = package->getTitle();
+			fw.author = package->getAuthor();
+			fw.version = package->getVersion();
+			fw.binary = package->getBinary();
+			fw.manualTitleId = package->getForwarderTitleId();
+			fw.bits = package->getForwarderBits();
+			fw.cores = package->getForwarderCores();
+
+			// forwarder.jpg vive en la misma carpeta que icon.jpg en el repositorio
+			{
+				std::string iconUrl = package->getIconUrl();
+				size_t slash = iconUrl.find_last_of('/');
+				if (slash != std::string::npos)
+				{
+					std::string buf;
+					if (downloadFileToMemoryNoCache(iconUrl.substr(0, slash + 1) + "forwarder.jpg", &buf) && !buf.empty())
+						fw.iconJpeg.assign(buf.begin(), buf.end());
+				}
+			}
+
+			splInitialize();
+			splCryptoInitialize();
+			ncmInitialize();
+			nsInitialize();
+			nsextInitialize();
+
+			// id del forwarder instalado antes (actualizacion): si cambio, se borra el viejo
+			std::uint64_t oldId = 0;
+			if (FILE* f = fopen((pkgDir + "forwarder.id").c_str(), "rb"))
+			{
+				char b[40] = {};
+				size_t n = fread(b, 1, sizeof(b) - 1, f);
+				fclose(f);
+				if (n > 0)
+					oldId = strtoull(b, nullptr, 16);
+			}
+
+			fwdinstall::Result fr = fwdinstall::install(fw);
+
+			if (fr.ok)
+			{
+				if (oldId != 0 && oldId != fr.titleId)
+					fwdinstall::remove(oldId);
+				if (FILE* f = fopen((pkgDir + "forwarder.id").c_str(), "wb"))
+				{
+					fprintf(f, "%016llX\n", (unsigned long long)fr.titleId);
+					fclose(f);
+				}
+			}
+
+			nsextExit();
+			nsExit();
+			ncmExit();
+			splCryptoExit();
+			splExit();
+
+			std::string fwNote;
+			if (fr.ok)
+			{
+				printf("--> Forwarder %016llX instalado\n", (unsigned long long)fr.titleId);
+				if (!fr.warning.empty())
+					fwNote = "AVISO: " + fr.warning;
+			}
+			else
+				fwNote = "AVISO: no se pudo crear el forwarder: " + fr.error;
+			if (!fwNote.empty())
+			{
+				printf("--> %s\n", fwNote.c_str());
+				if (!package->runtime_install_status.empty())
+					package->runtime_install_status += "\n";
+				package->runtime_install_status += fwNote;
+			}
 		}
 
 		// --- Paso 3b: instalacion directa (repo.json: "instalacion_directa") ---

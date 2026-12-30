@@ -1793,6 +1793,7 @@ bool Package::remove(std::string_view pkg_path)
 	auto full_pkg_path = std::string(pkg_path) + this->pkg_name;
 	std::remove((full_pkg_path + "/info.json").c_str());
 	std::remove((full_pkg_path + "/icon.jpg").c_str()); // clean up icon if present
+	std::remove((full_pkg_path + "/forwarder.id").c_str()); // registro del forwarder generado (ya borrado en Get::remove)
 	std::remove((full_pkg_path + "/icon.png").c_str()); // por si quedo un icono viejo cacheado en png de una version anterior
 
 	rmdir((std::string(pkg_path) + this->pkg_name).c_str());

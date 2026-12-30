@@ -160,6 +160,13 @@ public:
 		return install_nsps;
 	}
 
+	// "forwarder" en repo.json: el programa genera e instala el forwarder en la consola
+	// (y entonces "instalacion" se ignora). Ver ForwarderInstall.hpp.
+	[[nodiscard]] bool hasForwarder() const { return forwarder_enabled; }
+	[[nodiscard]] const std::string& getForwarderTitleId() const { return forwarder_title_id; }
+	[[nodiscard]] int getForwarderBits() const { return forwarder_bits; }
+	[[nodiscard]] int getForwarderCores() const { return forwarder_cores; }
+
 	// URL del .nsp/.nsz a instalar directo desde internet ("instalacion_directa").
 	[[nodiscard]] const std::string& getDirectInstallUrl() const
 	{
@@ -323,6 +330,10 @@ private:
 	                          // (relativas a ROOT_PATH) de los .nsp/.nsz/.xci a
 	                          // instalar automaticamente, en orden. Vacio por
 	                          // defecto -> no se instala nada.
+	bool forwarder_enabled = false; // "forwarder" en repo.json
+	std::string forwarder_title_id; // "" = generar (prefijo 05)
+	int forwarder_bits = 36;        // 32, 36 o 39
+	int forwarder_cores = 3;        // 3 o 4
 	std::string direct_install_url; // "instalacion_directa" en repo.json
 	std::string install_message; // "mensaje"/"message" en repo.json:
 	                              // instruccion final post-instalacion.

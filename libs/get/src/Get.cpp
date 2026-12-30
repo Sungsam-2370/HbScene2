@@ -1,5 +1,7 @@
 #include <algorithm>
 #include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
 #include <iostream>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -302,6 +304,35 @@ int Get::installOption(Package& package, const std::string& url, bool resume)
 
 int Get::remove(Package& package)
 {
+#ifdef SWITCH
+	// forwarder generado por el programa: se borra de la consola antes de quitar el paquete
+	// (Package::remove elimina la carpeta del paquete y con ella el registro del title id)
+	{
+		const std::string idFile = mPkg_path + package.getPackageName() + "/forwarder.id";
+		std::string idText;
+		if (FILE* f = fopen(idFile.c_str(), "rb"))
+		{
+			char buf[64] = {};
+			size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+			fclose(f);
+			idText.assign(buf, n);
+		}
+		if (!idText.empty())
+		{
+			std::uint64_t tid = strtoull(idText.c_str(), nullptr, 16);
+			if (tid != 0)
+			{
+				if (R_SUCCEEDED(nsInitialize()))
+				{
+					nsDeleteApplicationCompletely(tid); // si ya no existe, el error se ignora
+					nsExit();
+				}
+				printf("--> Forwarder %016llX eliminado\n", (unsigned long long)tid);
+			}
+			std::remove(idFile.c_str());
+		}
+	}
+#endif
 	package.remove(mPkg_path);
 	printf("--> Uninstalled [%s] package\n", package.getPackageName().c_str());
 	update();

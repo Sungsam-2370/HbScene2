@@ -38,6 +38,10 @@
 #include "../gui/MainDisplay.hpp"
 #include "SupporterBenefit.hpp"
 #if defined(SWITCH)
+#include "ForwarderAuto.hpp"
+#include "SelfRelocate.hpp"
+#endif
+#if defined(SWITCH)
 #include "ClockSync.hpp"
 #endif
 
@@ -519,6 +523,8 @@ int main(int argc, char* argv[])
 	setPlatformPwd();
 #endif
 #if defined(SWITCH)
+	// si el .nro esta suelto en sdmc:/switch/, se mueve a su carpeta (con sus datos) ANTES del chdir
+	const bool nroRelocated = selfrelocate::relocateIfNeeded(gRunningNroPath, "sdmc:/switch/scene_eshop", APP_NRO_PATH);
     chdir("sdmc:/switch/scene_eshop");
 #endif
 
@@ -609,6 +615,16 @@ int main(int argc, char* argv[])
 	}
 	else
 	{
+#if defined(SWITCH)
+		if (nroRelocated)
+			display->showFullscreenPrompt("Scene Eshop",
+				"El programa estaba suelto en la carpeta switch y se movió a\nsdmc:/switch/scene_eshop/scene_eshop.nro\n"
+				"Desde ahora ábrelo desde esa carpeta en el menú de homebrew.",
+				false);
+		// acceso directo en el menu principal (full RAM): si ya existe, no pasa nada
+		fwdauto::ensure(display);
+#endif
+
 		display->setupMusic();
 
 		#if defined(WII)

@@ -4,6 +4,7 @@
 #include "../libs/chesto/src/TextElement.hpp"
 #include "../libs/chesto/src/Button.hpp"
 #include "../libs/chesto/src/ProgressBar.hpp"
+#include <functional>
 #include <unordered_map>
 #include <vector>
 #include <string>
@@ -69,6 +70,10 @@ public:
 	// - withCancel = false -> solo aviso informativo, [A]/[B] cierran y
 	//                         siempre devuelve true.
 	bool showFullscreenPrompt(const std::string& title, const std::string& message, bool withCancel);
+
+	// Aviso sin botones mientras se ejecuta `work` (bloquea el hilo de la interfaz): fondo
+	// oscurecido + titulo + texto. Se quita solo al terminar. No espera ninguna tecla.
+	void runWithBusyMessage(const std::string& title, const std::string& message, const std::function<void()>& work);
 
 	// Menu de eleccion: rectangulo semitransparente al centro con el titulo y una fila por opcion.
 	// Arriba/abajo + A (o tocar una fila) elige; B o "Cancelar" cancela.

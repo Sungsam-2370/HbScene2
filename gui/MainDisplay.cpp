@@ -711,6 +711,40 @@ bool MainDisplay::showFullscreenPrompt(const std::string& title, const std::stri
 	return confirmed;
 }
 
+void MainDisplay::runWithBusyMessage(const std::string& title, const std::string& message, const std::function<void()>& work)
+{
+	CST_Color white  = { 0xFF, 0xFF, 0xFF, 0xFF };
+	CST_Color accent = { 0xFF, 0xD5, 0x4F, 0xFF };
+
+	DimOverlay dim;
+	TextElement titleText(title, 42 / SCALER, &accent);
+	TextElement msgText(message, 20 / SCALER, &white, NORMAL, 700);
+	titleText.update();
+	msgText.update();
+	titleText.position(0, SCREEN_HEIGHT / 2 - 100 / SCALER);
+	msgText.position(0, SCREEN_HEIGHT / 2 - 10 / SCALER);
+	titleText.constrain(ALIGN_CENTER_HORIZONTAL, 0);
+	msgText.constrain(ALIGN_CENTER_HORIZONTAL, 0);
+
+	super::append(&dim);
+	super::append(&titleText);
+	super::append(&msgText);
+
+	// un par de frames para que el aviso llegue a pantalla antes de bloquear el hilo
+	for (int i = 0; i < 2; i++)
+	{
+		((Element*)RootDisplay::mainDisplay)->Element::render(NULL);
+		RootDisplay::mainDisplay->update();
+	}
+
+	if (work)
+		work();
+
+	super::remove(&dim);
+	super::remove(&titleText);
+	super::remove(&msgText);
+}
+
 // Ruta del .nro que se esta ejecutando (argv[0]). Si no se puede saber con seguridad,
 // la ruta de siempre. Asi la actualizacion reemplaza el archivo REAL del usuario aunque
 // lo tenga en otra carpeta o con otro nombre, en vez de crear una copia en otro lado.

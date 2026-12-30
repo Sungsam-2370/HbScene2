@@ -207,6 +207,55 @@ std::vector<std::unique_ptr<Package>> GetRepo::loadPackages()
 			}
 		}
 
+		// "forwarder": el programa crea e instala el forwarder en la consola (nombre <- title,
+		// autor <- author, version <- version, ruta del NRO <- binary, imagen <- forwarder.jpg
+		// de la carpeta del componente). Si existe, "instalacion" NO se usa. Formas validas:
+		//   "forwarder": true
+		//   "forwarder": { "title_id": "0500000000AB1000", "bits": 36, "nucleos": 3 }
+		// (claves alternativas: titleid/id, bits/address_space, cores/nucleos).
+		// Sin title_id se genera uno con prefijo 05 a partir de la ruta del NRO.
+		if (cur.HasMember("forwarder"))
+		{
+			const auto& fw = cur["forwarder"];
+			if (fw.IsBool() && fw.GetBool())
+				package->forwarder_enabled = true;
+			else if (fw.IsString() && fw.GetStringLength() > 0)
+			{
+				package->forwarder_enabled = true;
+				package->forwarder_title_id = fw.GetString();
+			}
+			else if (fw.IsObject())
+			{
+				package->forwarder_enabled = true;
+				for (const char* k : {"title_id", "titleid", "id"})
+					if (fw.HasMember(k) && fw[k].IsString() && fw[k].GetStringLength() > 0)
+					{
+						package->forwarder_title_id = fw[k].GetString();
+						break;
+					}
+				auto num = [&](std::initializer_list<const char*> keys, int& dst) {
+					for (const char* k : keys)
+					{
+						if (!fw.HasMember(k))
+							continue;
+						if (fw[k].IsInt())
+							dst = fw[k].GetInt();
+						else if (fw[k].IsString())
+							dst = atoi(fw[k].GetString());
+						return;
+					}
+				};
+				num({"bits", "address_space"}, package->forwarder_bits);
+				num({"nucleos", "cores", "cpu"}, package->forwarder_cores);
+				if (package->forwarder_bits != 32 && package->forwarder_bits != 36 && package->forwarder_bits != 39)
+					package->forwarder_bits = 36;
+				if (package->forwarder_cores != 3 && package->forwarder_cores != 4)
+					package->forwarder_cores = 3;
+			}
+			if (package->forwarder_enabled)
+				package->install_nsps.clear(); // con "forwarder" no se usa "instalacion"
+		}
+
 		// instalacion directa: URL de un .nsp/.nsz que se instala mientras se
 		// descarga (nunca se guarda en la SD). Es independiente de "instalacion".
 		if (cur.HasMember("instalacion_directa") && cur["instalacion_directa"].IsString())
